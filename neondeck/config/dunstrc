@@ -1,0 +1,25 @@
+# NeonDeck OS - notifications
+[global]
+font = DejaVu Sans Mono 10
+frame_width = 2
+frame_color = "#ff2bd6"
+origin = top-right
+corner_radius = 0
+padding = 8
+horizontal_padding = 10
+
+[urgency_low]
+background = "#0a0a14"
+foreground = "#c8c8e0"
+timeout = 5
+
+[urgency_normal]
+background = "#0a0a14"
+foreground = "#00e5ff"
+timeout = 8
+
+[urgency_critical]
+background = "#ff2a6d"
+foreground = "#0a0a14"
+frame_color = "#ffffff"
+timeout = 0

@@ -1,0 +1,8 @@
+# nom: Radio logicielle (SDR)
+# desc: Clés RTL-SDR : rtl_fm, rtl_433 (capteurs 433 MHz), multimon-ng. Gqrx si le bureau est là.
+# taille: ~40 Mo (+400 Mo avec le bureau)
+rtl-sdr
+rtl-433
+multimon-ng
+sox
+gui:gqrx-sdr

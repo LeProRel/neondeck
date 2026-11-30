@@ -1,0 +1,7 @@
+[Unit]
+Description=NeonDeck OS : surveillance batterie, alimentation et carte SD
+
+[Service]
+Type=oneshot
+ExecStart=/opt/neondeck/bin/deck-monitor
+Nice=10

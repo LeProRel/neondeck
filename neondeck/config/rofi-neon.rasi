@@ -1,0 +1,21 @@
+/* NeonDeck OS - lanceur d'applications rofi */
+* {
+  bg: #0a0a14;
+  fg: #c8c8e0;
+  mag: #ff2bd6;
+  cyan: #00e5ff;
+  background-color: @bg;
+  text-color: @fg;
+  font: "DejaVu Sans Mono 11";
+}
+window { border: 2px; border-color: @mag; width: 60%; padding: 8px; }
+inputbar { children: [prompt, entry]; spacing: 8px; padding: 4px; border: 0 0 1px 0; border-color: @cyan; }
+prompt { text-color: @cyan; }
+entry { placeholder: "chercher..."; placeholder-color: #6c6c8a; }
+listview { lines: 8; spacing: 2px; padding: 6px 0 0 0; }
+element { padding: 3px 6px; }
+element normal.normal { background-color: @bg; text-color: @fg; }
+element alternate.normal { background-color: @bg; text-color: @fg; }
+element selected.normal { background-color: @mag; text-color: @bg; }
+element-text { background-color: inherit; text-color: inherit; }
+element-icon { background-color: inherit; size: 1.2em; }

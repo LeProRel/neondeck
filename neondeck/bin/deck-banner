@@ -1,0 +1,38 @@
+#!/bin/bash
+# deck-banner - écran d'accueil néon affiché à l'ouverture du terminal
+ND_DIR=/opt/neondeck
+. "$ND_DIR/lib/common.sh"
+M=$'\e[95m'; C=$'\e[96m'; D=$'\e[2m'; R=$'\e[91m'; Y=$'\e[93m'; Z=$'\e[0m'
+
+i=0
+while IFS= read -r l; do
+  if (( i < 2 )); then printf '%s%s%s\n' "$M" "$l" "$Z"; else printf '%s%s%s\n' "$C" "$l" "$Z"; fi
+  i=$((i+1))
+done < "$ND_DIR/config/logo.txt"
+printf '%s  // CYBERDECK OS %s  -  %s%s\n\n' "$D" "$(cat "$ND_DIR/VERSION")" "$(hostname)" "$Z"
+
+ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+temp="$(awk '{printf "%d", $1/1000}' /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
+mem="$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{printf "%d", (t-a)*100/t}' /proc/meminfo)"
+bat="$(cat "$ND_RUN/battery" 2>/dev/null)"
+printf '  %sIP%s %-15s %sSD%s %s%% (%s libres)   %sRAM%s %s%%   %sCPU%s %s°C' \
+  "$C" "$Z" "${ip:-hors ligne}" "$C" "$Z" "$(disk_used_pct /)" "$(human_mb "$(disk_free_mb /)")" "$C" "$Z" "$mem" "$C" "$Z" "$temp"
+[ -n "$bat" ] && printf '   %sBAT%s %s' "$C" "$Z" "$bat"
+echo
+
+alert="$(cat "$ND_RUN/alert" 2>/dev/null)"
+[ -n "$alert" ] && printf '\n  %s[!] %s%s\n' "$R" "$alert" "$Z"
+upd="$(cat "$ND_STATE/update-available" 2>/dev/null)"
+[ -n "$upd" ] && [ "$upd" != "$(cat "$ND_DIR/VERSION")" ] && \
+  printf '\n  %s[»] NeonDeck %s est disponible : tape %sdeck update%s\n' "$C" "$upd" "$M" "$Z"
+[ -e "$ND_RUN/installing" ] && printf '\n  %s[!] Installation NeonDeck en cours… (deck log pour suivre)%s\n' "$Y" "$Z"
+
+if [ -z "$(ls -A "$ND_STATE/modules" 2>/dev/null)" ]; then
+  printf '\n  %sPremière fois ? Tape %sdeck%s%s pour ouvrir le menu et ajouter des modules.%s\n' "$D" "$M" "$Z" "$D" "$Z"
+else
+  tips=("deck : ouvre le menu" "deck space : place sur la carte SD" "deck gui : bureau graphique"
+        "deck power eco : plus d'autonomie" "Ctrl+b puis c : nouvelle fenêtre tmux" "Ctrl+b puis | : couper l'écran en deux"
+        "deck note : prendre une note" "mc : gestionnaire de fichiers" "btop : moniteur système")
+  printf '\n  %sAstuce : %s%s\n' "$D" "${tips[RANDOM % ${#tips[@]}]}" "$Z"
+fi
+echo

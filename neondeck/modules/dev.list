@@ -1,0 +1,15 @@
+# nom: Programmation & notes
+# desc: Python (pip, venv), compilateur C, git, sqlite, outils de recherche, éditeur Geany.
+# taille: ~250 Mo (+30 Mo avec le bureau)
+python3-pip
+python3-venv
+python3-dev
+build-essential
+tig
+sqlite3
+jq
+bat
+ripgrep
+fd-find
+shellcheck
+gui:geany

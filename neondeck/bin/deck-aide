@@ -1,0 +1,11 @@
+#!/bin/bash
+# deck-aide - aide du bureau NeonDeck (Alt+F1), ou message de bienvenue à l'ouverture (--bienvenue)
+if [ "${1:-}" = "--bienvenue" ]; then
+  sleep 2
+  notify-send -t 25000 "NEONDECK // bureau" "Alt+d : ouvrir une application
+Alt+Entrée : ouvrir un terminal
+Alt+F1 : toutes les touches
+Clic sur la barre du haut : applications"
+  exit 0
+fi
+exec rofi -theme /opt/neondeck/config/rofi-neon.rasi -e "$(cat /opt/neondeck/config/aide-bureau.txt)"

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""deck-battery - affiche le niveau de batterie (ex. « 78% » ou « 78%+ » en charge).
+
+Sources essayées dans l'ordre :
+  1. un pilote qui expose /sys/class/power_supply/*/capacity
+  2. le serveur PiSugar (port 8423) s'il tourne
+  3. une puce INA219 sur I2C aux adresses 0x42 / 0x43 (UPS HAT Waveshare et clones)
+N'affiche rien (code 1) si aucune jauge n'est trouvée.
+Le pourcentage INA219 est une ESTIMATION à partir de la tension.
+"""
+import glob
+import socket
+import sys
+
+# Courbe tension -> % pour UNE cellule Li-ion (3,7 V nominal)
+CURVE = [(3.30, 0), (3.50, 5), (3.60, 10), (3.70, 30), (3.75, 45),
+         (3.80, 55), (3.85, 65), (3.95, 80), (4.05, 90), (4.15, 100)]
+
+
+def volt_to_pct(v_cell):
+    if v_cell <= CURVE[0][0]:
+        return 0
+    for (v1, p1), (v2, p2) in zip(CURVE, CURVE[1:]):
+        if v_cell <= v2:
+            return int(p1 + (p2 - p1) * (v_cell - v1) / (v2 - v1))
+    return 100
+
+
+def from_sysfs():
+    for d in glob.glob('/sys/class/power_supply/*'):
+        try:
+            with open(d + '/type') as f:
+                if f.read().strip() != 'Battery':
+                    continue
+            with open(d + '/capacity') as f:
+                cap = int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+        charging = False
+        try:
+            with open(d + '/status') as f:
+                charging = f.read().strip() == 'Charging'
+        except OSError:
+            pass
+        return cap, charging
+    return None
+
+
+def from_pisugar():
+    try:
+        with socket.create_connection(('127.0.0.1', 8423), timeout=0.5) as s:
+            s.sendall(b'get battery\n')
+            pct = float(s.recv(64).decode().split(':')[1])
+            s.sendall(b'get battery_charging\n')
+            charging = 'true' in s.recv(64).decode()
+            return int(pct), charging
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def from_ina219():
+    try:
+        import smbus  # python3-smbus
+    except ImportError:
+        try:
+            import smbus2 as smbus
+        except ImportError:
+            return None
+    try:
+        bus = smbus.SMBus(1)
+    except OSError:
+        return None
+    for addr in (0x42, 0x43):
+        try:
+            raw = bus.read_word_data(addr, 0x02)      # registre tension bus
+            shunt = bus.read_word_data(addr, 0x01)    # registre tension shunt
+        except OSError:
+            continue
+        raw = ((raw & 0xFF) << 8) | (raw >> 8)
+        volts = (raw >> 3) * 0.004
+        if not 2.8 <= volts <= 13.0:
+            continue
+        shunt = ((shunt & 0xFF) << 8) | (shunt >> 8)
+        if shunt > 32767:
+            shunt -= 65536
+        cells = max(1, round(volts / 3.9))            # 1S, 2S ou 3S
+        return volt_to_pct(volts / cells), shunt > 50  # > 0,5 mV : courant entrant = charge
+    return None
+
+
+def main():
+    for source in (from_sysfs, from_pisugar, from_ina219):
+        res = source()
+        if res:
+            pct, charging = res
+            print(f"{max(0, min(100, pct))}%{'+' if charging else ''}")
+            return 0
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

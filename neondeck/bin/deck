@@ -1,0 +1,711 @@
+#!/bin/bash
+# deck - le centre de contrôle de NeonDeck OS.  Tape « deck aide » pour la liste des commandes.
+set -u
+ND_DIR=/opt/neondeck
+# shellcheck source=../lib/common.sh
+. "$ND_DIR/lib/common.sh"
+ORIG_ARGS=("$@")
+ND_USER="$(nd_user)"
+MODULES=(bureau reseau electronique radio dev multimedia navigateur)
+
+need_root() { [ "$(id -u)" -eq 0 ] || exec sudo "$ND_DIR/bin/deck" "${ORIG_ARGS[@]}"; }
+version() { cat "$ND_DIR/VERSION" 2>/dev/null || echo "?"; }
+
+usage() {
+cat <<EOF
+${C_MAG}${C_B}deck${C_0} - centre de contrôle NeonDeck OS $(version)
+
+  ${C_CYA}deck${C_0}                         ouvre le menu
+  ${C_CYA}deck gui${C_0}                     lance le bureau graphique (module bureau)
+  ${C_CYA}deck module list${C_0}             liste des modules
+  ${C_CYA}deck module install NOM${C_0}      ajoute un module (vérifie la place avant)
+  ${C_CYA}deck module remove NOM${C_0}       retire un module et libère la place
+  ${C_CYA}deck space${C_0}                   place sur la carte SD
+  ${C_CYA}deck space clean${C_0}             nettoie ce qui peut l'être sans risque
+  ${C_CYA}deck wifi${C_0}                    réglages Wi-Fi / réseau
+  ${C_CYA}deck power eco|normal|perf${C_0}   mode d'énergie (eco = plus d'autonomie)
+  ${C_CYA}deck screen${C_0}                  réglages de l'écran (voir « deck screen aide »)
+  ${C_CYA}deck status${C_0}                  infos système détaillées
+  ${C_CYA}deck update${C_0}                  cherche et installe les mises à jour (NeonDeck + système)
+  ${C_CYA}deck update --check${C_0}          regarde seulement s'il y a une nouvelle version de NeonDeck
+  ${C_CYA}deck note [nom]${C_0}              ouvre une note dans ~/notes
+  ${C_CYA}deck autologin on|off${C_0}        connexion automatique au démarrage
+  ${C_CYA}deck log${C_0}                     journal de l'installation
+EOF
+}
+
+# ======================= MODULES =======================
+mod_file()      { echo "$ND_DIR/modules/$1.list"; }
+mod_exists()    { [ -f "$(mod_file "$1")" ]; }
+mod_meta()      { sed -n "s/^# $2: *//p" "$(mod_file "$1")" | head -n1; }
+mod_lines()     { grep -v '^[[:space:]]*#' "$(mod_file "$1")" | sed 's/\r$//' | awk 'NF'; }
+mod_installed() { [ -f "$ND_STATE/modules/$1" ]; }
+
+mod_resolve() { # mod_resolve NOM AVEC_GUI(0/1) -> paquets disponibles (manquants sur stderr)
+  local m="$1" gui="$2" line p
+  while read -r line; do
+    case "$line" in
+      gui:*) [ "$gui" = 1 ] || continue; line="${line#gui:}" ;;
+    esac
+    if p="$(resolve_alts "$line")"; then echo "$p"; else echo "$line" >&2; fi
+  done < <(mod_lines "$m")
+}
+
+mod_list() {
+  local m st
+  echo "${C_B}Modules NeonDeck${C_0}   (place libre : $(human_mb "$(disk_free_mb /)"))"
+  for m in "${MODULES[@]}"; do
+    if mod_installed "$m"; then st="${C_GRN}[installé]${C_0}"; else st="${C_DIM}[--------]${C_0}"; fi
+    printf '  %b %-12s %-26s %s\n' "$st" "$m" "$(mod_meta "$m" nom)" "${C_DIM}$(mod_meta "$m" taille)${C_0}"
+    printf '               %s\n' "${C_DIM}$(mod_meta "$m" desc)${C_0}"
+  done
+  echo
+  echo "Ajouter :  deck module install NOM      Retirer :  deck module remove NOM"
+}
+
+hook_pre() {
+  case "$1" in
+    reseau)
+      echo "wireshark-common wireshark-common/install-setuid boolean true" | debconf-set-selections
+      echo "macchanger macchanger/automatically_run boolean false" | debconf-set-selections ;;
+  esac
+}
+
+hook_post() {
+  local h; h="$(user_home "$ND_USER")"
+  case "$1" in
+    bureau)
+      ok "Bureau prêt. Lance-le avec :  deck gui   (Alt+Entrée = terminal, Alt+d = lanceur)" ;;
+    reseau)
+      add_user_groups "$ND_USER" wireshark netdev
+      warn "Rappel : n'utilise ces outils QUE sur ton propre réseau ou avec une autorisation écrite."
+      warn "Le Wi-Fi intégré du Pi 3 ne fait pas le « mode moniteur » : il faut une clé Wi-Fi USB compatible." ;;
+    electronique)
+      if command -v raspi-config >/dev/null; then
+        raspi-config nonint do_i2c 0; raspi-config nonint do_spi 0
+        raspi-config nonint do_serial_hw 0 2>/dev/null; raspi-config nonint do_serial_cons 1 2>/dev/null
+      fi
+      add_user_groups "$ND_USER" gpio i2c spi dialout plugdev
+      mkdir -p "$h/projets/electronique"; chown -R "$ND_USER:$ND_USER" "$h/projets"
+      warn "Redémarre pour activer I2C / SPI / port série :  sudo reboot" ;;
+    radio)
+      printf 'blacklist dvb_usb_rtl28xxu\nblacklist rtl2832\nblacklist rtl2830\n' > /etc/modprobe.d/neondeck-rtlsdr.conf
+      add_user_groups "$ND_USER" plugdev
+      ok "Branche ta clé RTL-SDR puis teste :  rtl_test   ou   rtl_433" ;;
+    dev)
+      mkdir -p "$h/projets"; chown -R "$ND_USER:$ND_USER" "$h/projets" ;;
+    multimedia)
+      mkdir -p "$h/musique" "$h/videos" "$h/roms"; chown "$ND_USER:$ND_USER" "$h/musique" "$h/videos" "$h/roms"
+      add_user_groups "$ND_USER" audio video render
+      ok "Musique :  cmus     Vidéo (même sans bureau) :  mpv fichier.mp4"
+      mod_installed bureau && ok "Jeux rétro :  retroarch  (mets tes propres jeux dans ~/roms)" ;;
+  esac
+}
+
+mod_install() {
+  local m="${1:-}" yes="${2:-}"
+  [ -n "$m" ] || die "Quel module ?  (deck module list)"
+  mod_exists "$m" || die "Module inconnu : $m  (deck module list)"
+  local req; req="$(mod_meta "$m" requiert)"
+  if [ -n "$req" ] && ! mod_installed "$req"; then
+    die "Le module « $m » a besoin du module « $req » d'abord :  deck module install $req"
+  fi
+  say "Module ${C_B}$m${C_0} : $(mod_meta "$m" nom)"
+  apt_update_if_old || die "Pas d'accès Internet aux paquets. Vérifie le Wi-Fi (deck wifi)."
+
+  local gui=0 missing pkgs=() o
+  mod_installed bureau && gui=1
+  [ "$m" = bureau ] && gui=1
+  missing="$(mktemp)"
+  mapfile -t pkgs < <(mod_resolve "$m" "$gui" 2>>"$missing")
+  if [ "$m" = bureau ]; then  # le bureau active aussi la partie graphique des modules déjà installés
+    for o in "${MODULES[@]}"; do
+      [ "$o" != bureau ] && mod_installed "$o" && mapfile -t -O "${#pkgs[@]}" pkgs < <(mod_resolve "$o" 1 2>>"$missing")
+    done
+  fi
+  [ -s "$missing" ] && warn "Introuvables dans les dépôts (ignorés) : $(tr '\n' ' ' < "$missing")"
+  rm -f "$missing"
+  [ ${#pkgs[@]} -gt 0 ] || die "Aucun paquet à installer."
+
+  say "Calcul de la place nécessaire…"
+  local inst dl free margin need
+  read -r inst dl < <(apt_estimate "${pkgs[@]}")
+  free="$(disk_free_mb /)"; margin="$(conf_get MARGIN_MB 1024)"
+  need=$(( inst + dl + margin ))
+  echo "  Place utilisée par le module : ${C_B}$(human_mb "$inst")${C_0}  (+ $(human_mb "$dl") de téléchargement temporaire)"
+  echo "  Place libre actuellement     : $(human_mb "$free")"
+  echo "  Il restera environ           : $(human_mb $(( free - inst )))"
+  if (( free < need )); then
+    warn "Pas assez de place : il faut garder au moins $(human_mb "$margin") de marge sur la carte."
+    warn "Essaie :  deck space clean   ou retire un module :  deck module remove NOM"
+    exit 1
+  fi
+  if [ "$yes" != "-y" ]; then ask_yes "Installer le module « $m » ?" || { say "Annulé."; exit 0; }; fi
+
+  hook_pre "$m"
+  apt_install "${pkgs[@]}" || die "L'installation a échoué. Relance « deck module install $m »."
+  printf 'date=%s\ntaille_mo=%s\n' "$(date +%F)" "$inst" > "$ND_STATE/modules/$m"
+  hook_post "$m"
+  ok "Module « $m » installé. Place libre : $(human_mb "$(disk_free_mb /)")"
+}
+
+mod_remove() {
+  local m="${1:-}"
+  [ -n "$m" ] && mod_exists "$m" || die "Module inconnu : ${m:-?}  (deck module list)"
+  mod_installed "$m" || die "Le module « $m » n'est pas installé."
+  if [ "$m" = bureau ]; then
+    for o in "${MODULES[@]}"; do
+      [ "$o" != bureau ] && mod_installed "$o" && [ "$(mod_meta "$o" requiert)" = bureau ] && \
+        die "Retire d'abord le module « $o », qui a besoin du bureau."
+    done
+  fi
+  # paquets à garder : base + autres modules installés
+  local keep o p pkgs=() line IFS_OLD
+  keep="$(mktemp)"
+  printf '%s\n' tmux mc micro ncdu htop btop git curl wget rsync unzip w3m bc whiptail console-setup kbd \
+    rfkill iw i2c-tools python3-smbus python3-smbus2 network-manager avahi-daemon zram-tools > "$keep"
+  for o in "${MODULES[@]}"; do
+    [ "$o" = "$m" ] && continue
+    mod_installed "$o" || continue
+    if [ "$m" = bureau ]; then mod_resolve "$o" 0 2>/dev/null; else mod_resolve "$o" 1 2>/dev/null; fi
+  done >> "$keep"
+  while read -r line; do
+    line="${line#gui:}"
+    IFS_OLD="$IFS"; IFS='|'
+    for p in $line; do pkg_installed "$p" && ! grep -qx "$p" "$keep" && pkgs+=("$p"); done
+    IFS="$IFS_OLD"
+  done < <(mod_lines "$m")
+  if [ "$m" = bureau ]; then  # parties graphiques des autres modules
+    for o in "${MODULES[@]}"; do
+      [ "$o" = bureau ] && continue
+      mod_installed "$o" || continue
+      while read -r line; do
+        case "$line" in gui:*) p="${line#gui:}"; pkg_installed "$p" && pkgs+=("$p") ;; esac
+      done < <(mod_lines "$o")
+    done
+  fi
+  rm -f "$keep"
+  local before; before="$(disk_free_mb /)"
+  if [ ${#pkgs[@]} -gt 0 ]; then
+    say "Paquets à retirer : ${pkgs[*]}"
+    apt-get "${APT_OPTS[@]}" purge --autoremove "${pkgs[@]}" || die "Retrait annulé."
+  fi
+  rm -f "$ND_STATE/modules/$m"
+  apt-get clean
+  ok "Module « $m » retiré. Place récupérée : $(human_mb $(( $(disk_free_mb /) - before )))"
+}
+
+module_cmd() {
+  local sub="${1:-list}"; shift || true
+  case "$sub" in
+    list|ls) mod_list ;;
+    install|add) need_root; mod_install "$@" ;;
+    remove|rm|del) need_root; mod_remove "$@" ;;
+    *) die "Utilisation : deck module list | install NOM | remove NOM" ;;
+  esac
+}
+
+# ======================= ESPACE DISQUE =======================
+space_report() {
+  local pct total free
+  pct="$(disk_used_pct /)"; total="$(disk_total_mb /)"; free="$(disk_free_mb /)"
+  local col="$C_GRN"
+  (( pct >= $(conf_get DISK_WARN 85) )) && col="$C_YEL"
+  (( pct >= $(conf_get DISK_CRIT 95) )) && col="$C_RED"
+  echo "${C_B}Carte SD${C_0}  $col$(bar "$pct" 30) $pct %${C_0}"
+  echo "  utilisé $(human_mb $(( total - free ))) sur $(human_mb "$total")  -  ${C_B}libre $(human_mb "$free")${C_0}"
+  echo
+  echo "${C_B}Ce qui peut être nettoyé${C_0} (deck space clean)"
+  printf '  %-34s %s\n' "Paquets téléchargés (cache apt)" "$(du -sh /var/cache/apt/archives 2>/dev/null | cut -f1)"
+  printf '  %-34s %s\n' "Journaux système" "$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.,]+[KMGT]?B?' | head -n1)"
+  printf '  %-34s %s\n' "Cache de $ND_USER (~/.cache)" "$(du -sh "$(user_home "$ND_USER")/.cache" 2>/dev/null | cut -f1)"
+  echo
+  echo "${C_B}Modules installés${C_0}"
+  local m any=0
+  for m in "${MODULES[@]}"; do
+    if mod_installed "$m"; then
+      any=1; printf '  %-14s ~%s\n' "$m" "$(human_mb "$(sed -n 's/^taille_mo=//p' "$ND_STATE/modules/$m")")"
+    fi
+  done
+  [ "$any" = 1 ] || echo "  aucun pour l'instant"
+  echo
+  echo "Pour explorer en détail :  ${C_CYA}sudo ncdu -x /${C_0}"
+}
+
+space_clean() {
+  local auto="${1:-}" before h
+  before="$(disk_free_mb /)"
+  h="$(user_home "$ND_USER")"
+  say "Nettoyage du cache des paquets"; apt-get clean
+  say "Suppression des paquets devenus inutiles"; DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" autoremove --purge -y >/dev/null
+  say "Réduction des journaux à 20 Mo"; journalctl --vacuum-size=20M >/dev/null 2>&1
+  say "Fichiers temporaires de plus de 7 jours"; find /var/tmp /tmp -xdev -type f -mtime +7 -delete 2>/dev/null
+  if [ "$auto" != "--auto" ] && [ -d "$h/.cache" ]; then
+    say "Cache de $ND_USER (~/.cache)"; find "$h/.cache" -mindepth 1 -delete 2>/dev/null
+  fi
+  ok "Place récupérée : $(human_mb $(( $(disk_free_mb /) - before )))  -  libre : $(human_mb "$(disk_free_mb /)")"
+}
+
+space_cmd() {
+  case "${1:-}" in
+    clean|nettoyer) need_root; space_clean "${2:-}" ;;
+    *) space_report ;;
+  esac
+}
+
+# ======================= ÉNERGIE =======================
+led_set() { # led_set on|off
+  local l
+  for l in ACT PWR led0 led1; do
+    [ -d "/sys/class/leds/$l" ] || continue
+    if [ "$1" = off ]; then
+      echo none > "/sys/class/leds/$l/trigger" 2>/dev/null; echo 0 > "/sys/class/leds/$l/brightness" 2>/dev/null
+    else
+      case "$l" in ACT|led0) echo mmc0 > "/sys/class/leds/$l/trigger" 2>/dev/null ;;
+                   *) echo default-on > "/sys/class/leds/$l/trigger" 2>/dev/null ;; esac
+    fi
+  done
+}
+
+power_apply() {
+  local mode gov avail f
+  mode="$(conf_get POWER_MODE normal)"
+  avail="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null)"
+  case "$mode" in
+    eco)  gov=powersave ;;
+    perf) gov=performance ;;
+    *)    gov=ondemand; [[ " $avail " == *" ondemand "* ]] || gov=schedutil ;;
+  esac
+  for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo "$gov" > "$f" 2>/dev/null; done
+  if [ "$mode" = eco ]; then
+    rfkill block bluetooth 2>/dev/null
+    iw dev wlan0 set power_save on 2>/dev/null
+    led_set off
+  else
+    rfkill unblock bluetooth 2>/dev/null
+    led_set on
+  fi
+}
+
+power_cmd() {
+  case "${1:-status}" in
+    eco|normal|perf)
+      need_root; conf_set POWER_MODE "$1"; power_apply
+      case "$1" in
+        eco)    ok "Mode ÉCO : processeur ralenti, Bluetooth coupé, LED éteintes -> plus d'autonomie." ;;
+        normal) ok "Mode NORMAL : réglages standards." ;;
+        perf)   ok "Mode PERF : processeur toujours à fond (chauffe et consomme plus)." ;;
+      esac ;;
+    status)
+      echo "Mode d'énergie : ${C_B}$(conf_get POWER_MODE normal)${C_0}"
+      echo "Gouverneur CPU  : $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"
+      echo "Batterie        : $(cat "$ND_RUN/battery" 2>/dev/null || true)$( [ -s "$ND_RUN/battery" ] || echo 'pas de jauge détectée')"
+      echo "Alertes         : $(cat "$ND_RUN/alert" 2>/dev/null)"
+      echo
+      echo "Changer :  deck power eco | normal | perf" ;;
+    *) die "Utilisation : deck power eco | normal | perf | status" ;;
+  esac
+}
+
+# ======================= ÉCRAN =======================
+CONFIG_TXT="$BOOT_DIR/config.txt"
+CMDLINE_TXT="$BOOT_DIR/cmdline.txt"
+
+cmdline_set() { # cmdline_set PREFIXE [VALEUR] : retire les options PREFIXE*, ajoute PREFIXE+VALEUR si donnée
+  local key="$1" val="${2-}" line
+  [ -f "$CMDLINE_TXT.avant-neondeck" ] || cp "$CMDLINE_TXT" "$CMDLINE_TXT.avant-neondeck"
+  line="$(head -n1 "$CMDLINE_TXT" | tr -d '\r' | tr ' ' '\n' | awk -v k="$key" 'NF && index($0, k) != 1' | tr '\n' ' ')"
+  line="${line% }"
+  [ -n "$val" ] && line="$line ${key}${val}"
+  echo "$line" > "$CMDLINE_TXT"
+}
+
+config_block_set() { # contenu sur l'entrée standard ; vide = retire le bloc NeonDeck
+  local tmp content
+  [ -f "$CONFIG_TXT.avant-neondeck" ] || cp "$CONFIG_TXT" "$CONFIG_TXT.avant-neondeck"
+  content="$(cat)"
+  tmp="$(mktemp)"
+  sed '/^# >>> neondeck-ecran/,/^# <<< neondeck-ecran/d' "$CONFIG_TXT" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$tmp"
+  if [ -n "$content" ]; then
+    printf '\n# >>> neondeck-ecran (géré par « deck screen », ne pas modifier à la main)\n[all]\n%s\n# <<< neondeck-ecran\n' "$content" >> "$tmp"
+  fi
+  cat "$tmp" > "$CONFIG_TXT"; rm -f "$tmp"
+}
+
+screen_help() {
+cat <<EOF
+${C_B}deck screen${C_0} - réglages de l'écran (un redémarrage est nécessaire après)
+
+  deck screen show                  réglage actuel
+  deck screen hdmi                  HDMI automatique (par défaut)
+  deck screen hdmi 1024x600         forcer une résolution HDMI (ex. 800x480, 1024x600, 1280x720)
+  deck screen dsi                   écran tactile officiel Raspberry Pi 7"
+  deck screen dsi2                  écran tactile officiel Raspberry Pi « Touch Display 2 » 7"
+  deck screen spi OVERLAY[,options] petit écran SPI sur GPIO (ex. piscreen, pitft35-resistive,rotate=90)
+                                    -> le nom de l'overlay est dans la doc de ton écran
+  deck screen rotate 0|90|180|270   tourner l'image (console + bureau)
+  deck screen font petite|moyenne|grande   taille du texte dans la console
+EOF
+}
+
+screen_show() {
+  echo "${C_B}Écran${C_0}"
+  echo "  Type      : $(conf_get SCREEN hdmi)"
+  echo "  Rotation  : $(conf_get ROTATE 0)°"
+  echo "  Police    : $(sed -n 's/^FONTSIZE=//p' /etc/default/console-setup 2>/dev/null | tr -d '"')"
+  echo "  Résolution: $(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null | tr ',' 'x')"
+  sed -n '/^# >>> neondeck-ecran/,/^# <<< neondeck-ecran/p' "$CONFIG_TXT" 2>/dev/null | sed 's/^/    /'
+}
+
+screen_cmd() {
+  local sub="${1:-show}"; shift || true
+  case "$sub" in
+    show|"") screen_show; return ;;
+    aide|help) screen_help; return ;;
+  esac
+  need_root
+  case "$sub" in
+    hdmi)
+      config_block_set </dev/null
+      rm -f /etc/X11/xorg.conf.d/99-neondeck-spi.conf
+      cmdline_set "fbcon=map:"
+      if [ -n "${1:-}" ]; then
+        [[ "$1" =~ ^[0-9]+x[0-9]+$ ]] || die "Résolution invalide : $1 (exemple : 1024x600)"
+        cmdline_set "video=HDMI-A-1:" "$1@60D"
+        conf_set SCREEN "hdmi-$1"
+      else
+        cmdline_set "video=HDMI-A-1:"
+        conf_set SCREEN hdmi
+      fi
+      ok "Écran HDMI configuré." ;;
+    dsi|dsi2)
+      local ov=vc4-kms-dsi-7inch
+      [ "$sub" = dsi2 ] && ov=vc4-kms-dsi-ili9881-7inch
+      rm -f /etc/X11/xorg.conf.d/99-neondeck-spi.conf
+      cmdline_set "fbcon=map:"; cmdline_set "video=HDMI-A-1:"
+      echo "dtoverlay=$ov" | config_block_set
+      conf_set SCREEN "$sub"
+      ok "Écran DSI configuré (overlay $ov)." ;;
+    spi)
+      [ -n "${1:-}" ] || die "Indique l'overlay de ton écran, ex. : deck screen spi piscreen"
+      [ -f "$BOOT_DIR/overlays/${1%%,*}.dtbo" ] || warn "Overlay « ${1%%,*} » absent de $BOOT_DIR/overlays : vérifie la doc de ton écran."
+      printf 'dtparam=spi=on\ndtoverlay=%s\n' "$1" | config_block_set
+      cmdline_set "fbcon=map:" "10"
+      mkdir -p /etc/X11/xorg.conf.d
+      cat > /etc/X11/xorg.conf.d/99-neondeck-spi.conf <<'EOF'
+Section "Device"
+  Identifier "NeonDeck SPI"
+  Driver "fbdev"
+  Option "fbdev" "/dev/fb1"
+EndSection
+EOF
+      conf_set SCREEN "spi-$1"
+      ok "Écran SPI configuré (overlay $1). La console et le bureau iront sur /dev/fb1." ;;
+    rotate)
+      local r="${1:-}" fb
+      case "$r" in 0) fb=0 ;; 90) fb=1 ;; 180) fb=2 ;; 270) fb=3 ;; *) die "Rotation possible : 0, 90, 180 ou 270" ;; esac
+      if [ "$fb" = 0 ]; then cmdline_set "fbcon=rotate:"; else cmdline_set "fbcon=rotate:" "$fb"; fi
+      conf_set ROTATE "$r"
+      ok "Rotation $r° enregistrée (console + bureau)." ;;
+    font)
+      local s
+      case "${1:-}" in petite) s=6x12 ;; moyenne) s=8x16 ;; grande) s=12x24 ;; *) die "Taille : petite, moyenne ou grande" ;; esac
+      sed -i "s/^FONTSIZE=.*/FONTSIZE=\"$s\"/" /etc/default/console-setup
+      setupcon --force 2>/dev/null || true
+      ok "Police de console : $s"; return ;;
+    *) screen_help; return ;;
+  esac
+  warn "Redémarre pour appliquer :  sudo reboot"
+}
+
+# ======================= BUREAU =======================
+gui() {
+  if ! mod_installed bureau; then
+    warn "Le bureau graphique n'est pas encore installé."
+    echo "Installe-le avec :  deck module install bureau"
+    exit 1
+  fi
+  [ -z "${DISPLAY:-}" ] || die "Le bureau est déjà lancé."
+  [ -z "${SSH_CONNECTION:-}" ] || die "Lance le bureau depuis le clavier du cyberdeck, pas par SSH."
+  if [ -n "${TMUX:-}" ]; then
+    # On sort de tmux (la session reste ouverte en arrière-plan) et le shell de tty1 lance le bureau.
+    touch "${XDG_RUNTIME_DIR:-/tmp}/neondeck-gui"
+    tmux detach-client
+  else
+    exec startx
+  fi
+}
+
+# ======================= INFOS =======================
+throttled_text() {
+  local t; t="$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)"
+  [ -n "$t" ] || { echo "inconnu"; return; }
+  local out=()
+  (( t & 0x1 ))     && out+=("SOUS-TENSION maintenant")
+  (( t & 0x4 ))     && out+=("processeur bridé")
+  (( t & 0x8 ))     && out+=("trop chaud")
+  (( t & 0x10000 )) && out+=("sous-tension depuis le démarrage")
+  if [ ${#out[@]} -eq 0 ]; then echo "OK"; else (IFS=','; echo "${out[*]}"); fi
+}
+
+status() {
+  local model os temp
+  model="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
+  os="$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}")"
+  temp="$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
+  echo "${C_MAG}${C_B}NeonDeck OS $(version)${C_0}  sur  $model"
+  echo "  Système      : $os  (noyau $(uname -r))"
+  echo "  Allumé depuis: $(uptime -p 2>/dev/null | sed 's/^up //')"
+  echo "  Adresse IP   : $(hostname -I 2>/dev/null)"
+  echo "  Réseau       : $(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -v ':loopback' | cut -d: -f1 | tr '\n' ' ')"
+  echo "  Processeur   : ${temp} °C, $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null | awk '{print $1/1000}') MHz"
+  echo "  Alimentation : $(throttled_text)"
+  echo "  Batterie     : $(cat "$ND_RUN/battery" 2>/dev/null)$( [ -s "$ND_RUN/battery" ] || echo 'pas de jauge détectée')"
+  echo "  Énergie      : mode $(conf_get POWER_MODE normal)"
+  free -m | awk '/^Mem/{printf "  Mémoire      : %d Mo utilisés sur %d Mo\n", $3, $2} /^Swap/{printf "  Swap / zram  : %d Mo utilisés sur %d Mo\n", $3, $2}'
+  echo "  Carte SD     : $(disk_used_pct /) % utilisés, $(human_mb "$(disk_free_mb /)") libres"
+  echo "  Écran        : $(conf_get SCREEN hdmi), rotation $(conf_get ROTATE 0)°"
+  local m list=""
+  for m in "${MODULES[@]}"; do mod_installed "$m" && list+="$m "; done
+  echo "  Modules      : ${list:-aucun}"
+}
+
+# ======================= MISE À JOUR =======================
+DEPOT="$ND_STATE/depot"   # copie locale du dépôt GitHub de NeonDeck
+
+ver_gt() { # ver_gt A B -> vrai si la version A est plus récente que B
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]
+}
+
+update_repo() { # adresse du dépôt (réglage UPDATE_REPO, sinon fichier livré avec NeonDeck)
+  local r
+  r="$(conf_get UPDATE_REPO "$(head -n1 "$ND_DIR/UPDATE_REPO" 2>/dev/null | tr -d '\r ')")"
+  case "$r" in ""|*VOTRE-PSEUDO*) return 1 ;; esac
+  printf '%s' "$r"
+}
+
+neondeck_fetch() { # télécharge la dernière version publiée dans $DEPOT et affiche son numéro
+  local repo branch
+  repo="$(update_repo)" || return 2
+  branch="$(conf_get UPDATE_BRANCH main)"
+  export GIT_TERMINAL_PROMPT=0   # jamais de demande de mot de passe : le dépôt est public
+  if [ -d "$DEPOT/.git" ] && [ "$(git -C "$DEPOT" remote get-url origin 2>/dev/null)" = "$repo" ]; then
+    timeout 120 git -C "$DEPOT" fetch -q --depth 1 origin "$branch" && git -C "$DEPOT" reset -q --hard FETCH_HEAD || return 1
+  else
+    rm -rf "$DEPOT"
+    timeout 120 git clone -q --depth 1 --branch "$branch" "$repo" "$DEPOT" || return 1
+  fi
+  tr -d '\r' < "$DEPOT/neondeck/VERSION" 2>/dev/null
+}
+
+update_check() { # update_check [--quiet] -> code 0 si une nouvelle version est disponible
+  local q="${1:-}" cur new rc
+  cur="$(version)"
+  new="$(neondeck_fetch 2>/dev/null)"
+  rc=$?
+  date +%s > "$ND_STATE/last-update-check"
+  if [ $rc -eq 2 ]; then
+    [ -n "$q" ] || warn "Aucune adresse de mise à jour configurée (UPDATE_REPO dans $ND_CONF)."
+    return 1
+  fi
+  if [ $rc -ne 0 ] || [ -z "$new" ]; then
+    [ -n "$q" ] || warn "Impossible de joindre GitHub : vérifie la connexion Internet (deck wifi)."
+    return 1
+  fi
+  if ver_gt "$new" "$cur"; then
+    echo "$new" > "$ND_STATE/update-available"
+    [ -n "$q" ] || ok "Nouvelle version de NeonDeck disponible : $cur -> $new"
+    return 0
+  fi
+  rm -f "$ND_STATE/update-available"
+  [ -n "$q" ] || ok "NeonDeck est à jour (version $cur)."
+  return 1
+}
+
+update() { # deck update [--check [--quiet] | --neondeck]
+  need_root
+  case "${1:-}" in
+    --check|check) update_check "${2:-}"; return 0 ;;
+  esac
+  say "Recherche d'une mise à jour de NeonDeck sur GitHub…"
+  if update_check; then
+    say "Installation de NeonDeck $(cat "$DEPOT/neondeck/VERSION")…"
+    bash "$DEPOT/neondeck/install.sh" || die "La mise à jour de NeonDeck a échoué (voir deck log)."
+    rm -f "$ND_STATE/update-available"
+  elif [ -f "$BOOT_DIR/neondeck/VERSION" ] && ver_gt "$(tr -d '\r' < "$BOOT_DIR/neondeck/VERSION")" "$(version)"; then
+    say "Version plus récente trouvée sur la carte SD : $(cat "$BOOT_DIR/neondeck/VERSION")"
+    bash "$BOOT_DIR/neondeck/install.sh"
+  fi
+  [ "${1:-}" = "--neondeck" ] && return 0
+  say "Recherche des mises à jour du système…"
+  apt_update || die "Pas d'accès aux serveurs de paquets (deck wifi)."
+  local inst dl free
+  read -r inst dl < <(LC_ALL=C apt-get "${APT_OPTS[@]}" full-upgrade --assume-no 2>/dev/null | awk '
+    function mb(v,u){gsub(",","",v);sub("/.*","",u);if(u=="kB")return v/1024;if(u=="MB")return v;if(u=="GB")return v*1024;return 0}
+    /^Need to get/{dl=mb($4,$5)} /^After this operation/{if($0~/used/)inst=mb($4,$5)} END{printf "%d %d\n",inst+.5,dl+.5}')
+  free="$(disk_free_mb /)"
+  say "Mise à jour : ~$(human_mb "$inst") en plus, $(human_mb "$dl") à télécharger. Libre : $(human_mb "$free")"
+  (( free > inst + dl + 300 )) || die "Pas assez de place pour la mise à jour. Essaie :  deck space clean"
+  DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" full-upgrade -y || die "La mise à jour a échoué."
+  DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" autoremove --purge -y
+  apt-get clean
+  ok "Système à jour. Libre : $(human_mb "$(disk_free_mb /)")"
+  [ -f /var/run/reboot-required ] && warn "Un redémarrage est conseillé :  sudo reboot"
+  return 0
+}
+
+# ======================= DIVERS =======================
+note() {
+  local d="$HOME/notes" n="${1:-$(date +%F)}"
+  mkdir -p "$d"
+  "${EDITOR:-micro}" "$d/${n%.md}.md"
+}
+
+autologin() {
+  need_root
+  case "${1:-}" in
+    on)  raspi-config nonint do_boot_behaviour B2 && ok "Connexion automatique activée (au prochain démarrage)." ;;
+    off) raspi-config nonint do_boot_behaviour B1 && ok "Connexion automatique désactivée : mot de passe demandé." ;;
+    *) die "Utilisation : deck autologin on | off" ;;
+  esac
+}
+
+boot_apply() { # appelé au démarrage par neondeck-boot.service
+  setvtrgb "$ND_DIR/config/neon.vtrgb" 2>/dev/null || true
+  power_apply
+}
+
+# ======================= MENU =======================
+export NEWT_COLORS='
+root=white,black
+border=magenta,black
+window=white,black
+shadow=black,black
+title=brightcyan,black
+button=black,magenta
+actbutton=black,cyan
+compactbutton=white,black
+checkbox=cyan,black
+actcheckbox=black,cyan
+entry=white,black
+label=cyan,black
+listbox=white,black
+actlistbox=black,cyan
+sellistbox=black,magenta
+actsellistbox=black,cyan
+textbox=white,black
+acttextbox=black,cyan
+helpline=black,magenta
+roottext=brightmagenta,black
+emptyscale=black,black
+fullscale=magenta,black
+'
+
+wt_size() { # dimensions adaptées aux petits écrans
+  local r c; read -r r c < <(stty size 2>/dev/null || echo "24 80")
+  WT_H=$(( r > 22 ? 20 : r - 2 )); WT_W=$(( c > 66 ? 64 : c - 2 )); WT_L=$(( WT_H - 8 ))
+}
+pause_back() { echo; read -r -p "Entrée pour revenir au menu… " _ </dev/tty; }
+run_back() { clear; "$@"; pause_back; }
+show_text() { local t; t="$(mktemp)"; "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$t"; wt_size; whiptail --title " NEONDECK " --scrolltext --textbox "$t" "$WT_H" "$WT_W"; rm -f "$t"; }
+
+menu_modules() {
+  local m items choice
+  while true; do
+    wt_size; items=()
+    for m in "${MODULES[@]}"; do
+      if mod_installed "$m"; then items+=("$m" "[x] $(mod_meta "$m" nom)"); else items+=("$m" "[ ] $(mod_meta "$m" nom) $(mod_meta "$m" taille)"); fi
+    done
+    choice=$(whiptail --title " MODULES " --menu "Libre sur la SD : $(human_mb "$(disk_free_mb /)")   [x] = installé" \
+      "$WT_H" "$WT_W" "$WT_L" "${items[@]}" 3>&1 1>&2 2>&3) || return 0
+    if mod_installed "$choice"; then
+      whiptail --title " RETIRER " --yesno "Retirer le module « $choice » et libérer la place ?" 10 "$WT_W" && run_back "$ND_DIR/bin/deck" module remove "$choice"
+    else
+      whiptail --title " $choice " --yesno "$(mod_meta "$choice" desc)\n\nTaille estimée : $(mod_meta "$choice" taille)\nLa place exacte sera vérifiée avant l'installation.\n\nInstaller ?" 14 "$WT_W" \
+        && run_back "$ND_DIR/bin/deck" module install "$choice" -y
+    fi
+  done
+}
+
+menu_screen() {
+  local c
+  wt_size
+  c=$(whiptail --title " ÉCRAN " --menu "Actuel : $(conf_get SCREEN hdmi), rotation $(conf_get ROTATE 0)°" "$WT_H" "$WT_W" "$WT_L" \
+    hdmi "HDMI automatique" dsi "Écran tactile officiel 7\"" dsi2 "Touch Display 2 (7\")" \
+    rot0 "Rotation 0°" rot90 "Rotation 90°" rot180 "Rotation 180°" rot270 "Rotation 270°" \
+    fpetite "Texte console : petit" fmoyenne "Texte console : moyen" fgrande "Texte console : grand" \
+    3>&1 1>&2 2>&3) || return 0
+  case "$c" in
+    rot*) run_back "$ND_DIR/bin/deck" screen rotate "${c#rot}" ;;
+    f*)   run_back "$ND_DIR/bin/deck" screen font "${c#f}" ;;
+    *)    run_back "$ND_DIR/bin/deck" screen "$c" ;;
+  esac
+}
+
+menu_power() {
+  local c
+  wt_size
+  c=$(whiptail --title " ÉNERGIE " --menu "Mode actuel : $(conf_get POWER_MODE normal)   Batterie : $(cat "$ND_RUN/battery" 2>/dev/null || echo '?')" "$WT_H" "$WT_W" "$WT_L" \
+    eco "Éco : max d'autonomie (CPU lent, Bluetooth et LED coupés)" \
+    normal "Normal : réglages standards" \
+    perf "Perf : CPU à fond (consomme plus)" 3>&1 1>&2 2>&3) || return 0
+  run_back "$ND_DIR/bin/deck" power "$c"
+}
+
+menu() {
+  command -v whiptail >/dev/null || { usage; return; }
+  local c
+  while true; do
+    wt_size
+    c=$(whiptail --title " NEONDECK // MENU " --backtitle "NeonDeck OS $(version)  |  SD $(disk_used_pct /)%  |  BAT $(cat "$ND_RUN/battery" 2>/dev/null || echo '?')" \
+      --menu "Que veux-tu faire ?" "$WT_H" "$WT_W" "$WT_L" \
+      gui "Lancer le bureau graphique" \
+      modules "Ajouter / retirer des modules" \
+      wifi "Wi-Fi et réseau" \
+      espace "Espace disque (carte SD)" \
+      nettoyer "Faire de la place" \
+      ecran "Réglages de l'écran" \
+      energie "Mode d'énergie" \
+      infos "Infos système" \
+      maj "Rechercher les mises à jour$( [ -s "$ND_STATE/update-available" ] && echo " (NeonDeck $(cat "$ND_STATE/update-available") dispo !)")" \
+      notes "Prendre une note" \
+      reboot "Redémarrer" \
+      off "Éteindre" \
+      3>&1 1>&2 2>&3) || { clear; return 0; }
+    case "$c" in
+      gui)      clear; gui; return ;;
+      modules)  menu_modules ;;
+      wifi)     nmtui ;;
+      espace)   show_text space_report ;;
+      nettoyer) run_back "$ND_DIR/bin/deck" space clean ;;
+      ecran)    menu_screen ;;
+      energie)  menu_power ;;
+      infos)    show_text status ;;
+      maj)      run_back "$ND_DIR/bin/deck" update ;;
+      notes)    note ;;
+      reboot)   whiptail --yesno "Redémarrer maintenant ?" 8 40 && sudo reboot ;;
+      off)      whiptail --yesno "Éteindre le cyberdeck ?" 8 40 && sudo poweroff ;;
+    esac
+  done
+}
+
+# ======================= AIGUILLAGE =======================
+cmd="${1:-menu}"; shift || true
+case "$cmd" in
+  menu)                 menu ;;
+  aide|help|-h|--help)  usage ;;
+  status|infos|info)    status ;;
+  gui|bureau)           gui ;;
+  module|modules|mod)   module_cmd "$@" ;;
+  space|espace|disk)    space_cmd "$@" ;;
+  power|energie)        power_cmd "$@" ;;
+  screen|ecran)         screen_cmd "$@" ;;
+  wifi|reseau)          nmtui ;;
+  update|maj)           update "$@" ;;
+  note|notes)           note "$@" ;;
+  autologin)            autologin "$@" ;;
+  log)                  tail -n 50 -f /var/log/neondeck-install.log ;;
+  boot-apply)           need_root; boot_apply ;;
+  version)              version ;;
+  *)                    warn "Commande inconnue : $cmd"; usage; exit 1 ;;
+esac

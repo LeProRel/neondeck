@@ -1,0 +1,21 @@
+# nom: Réseau & sécurité
+# desc: Analyse réseau et Wi-Fi pour TON réseau : nmap, tshark, aircrack-ng, wavemon, bettercap…
+# taille: ~300 Mo (+150 Mo avec le bureau)
+nmap
+tcpdump
+tshark
+aircrack-ng
+wavemon
+arp-scan
+netcat-openbsd
+mtr-tiny
+iperf3
+iftop
+nethogs
+bind9-dnsutils|dnsutils
+whois
+macchanger
+hcxdumptool
+hcxtools
+bettercap
+gui:wireshark

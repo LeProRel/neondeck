@@ -1,0 +1,63 @@
+#!/bin/bash
+# deck-monitor - lancé chaque minute par neondeck-monitor.timer (en root).
+# Surveille : batterie, sous-tension, température, place sur la carte SD.
+ND_DIR=/opt/neondeck
+. "$ND_DIR/lib/common.sh"
+mkdir -p "$ND_RUN"; chmod 755 "$ND_RUN"
+
+alerts=()
+
+# --- Batterie ---
+bat="$("$ND_DIR/bin/deck-battery" 2>/dev/null)"
+printf '%s' "$bat" > "$ND_RUN/battery.tmp" && mv "$ND_RUN/battery.tmp" "$ND_RUN/battery"
+pct="${bat%%%*}"
+limit="$(conf_get BAT_SHUTDOWN 5)"
+if [[ "$pct" =~ ^[0-9]+$ ]] && (( pct <= limit )); then
+  n=$(( $(cat "$ND_RUN/lowbat" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$ND_RUN/lowbat"
+  alerts+=("BATTERIE ${pct}%")
+  if (( n == 2 )); then  # 2 mesures de suite : on éteint proprement pour protéger la carte SD
+    shutdown -h +1 "Batterie presque vide (${pct}%) : arrêt dans 1 minute pour protéger la carte SD." 2>/dev/null
+  fi
+else
+  # batterie remontée (chargeur rebranché) : on annule l'arrêt programmé
+  if [ "$(cat "$ND_RUN/lowbat" 2>/dev/null || echo 0)" -ge 2 ]; then
+    shutdown -c "Batterie rechargée : arrêt annulé." 2>/dev/null
+  fi
+  rm -f "$ND_RUN/lowbat"
+  [[ "$pct" =~ ^[0-9]+$ ]] && (( pct <= 15 )) && alerts+=("BATTERIE FAIBLE")
+fi
+
+# --- Alimentation / chaleur (vcgencmd) ---
+t="$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)"
+if [ -n "$t" ]; then
+  (( t & 0x1 )) && alerts+=("SOUS-TENSION")
+  (( t & 0x8 )) && alerts+=("TROP CHAUD")
+fi
+
+# --- Carte SD ---
+used="$(disk_used_pct /)"
+crit="$(conf_get DISK_CRIT 95)"; warnp="$(conf_get DISK_WARN 85)"
+if (( used >= crit )) && [ ! -e "$ND_RUN/autoclean-done" ]; then
+  logger -t neondeck "Carte SD pleine à ${used}% : nettoyage automatique"
+  "$ND_DIR/bin/deck" space clean --auto >/dev/null 2>&1
+  touch "$ND_RUN/autoclean-done"
+  used="$(disk_used_pct /)"
+  (( used >= crit )) && wall "NeonDeck : la carte SD est pleine à ${used}% ! Tape « deck space » pour faire de la place." 2>/dev/null
+fi
+(( used < warnp )) && rm -f "$ND_RUN/autoclean-done"
+(( used >= warnp )) && alerts+=("SD ${used}%")
+
+# --- Recherche d'une nouvelle version de NeonDeck (toutes les 12 h, si Internet) ---
+last="$(cat "$ND_STATE/last-update-check" 2>/dev/null || echo 0)"
+if (( $(date +%s) - ${last:-0} > 43200 )) && [ -n "$(hostname -I 2>/dev/null | tr -d ' ')" ]; then
+  date +%s > "$ND_STATE/last-update-check"
+  "$ND_DIR/bin/deck" update --check --quiet >/dev/null 2>&1
+fi
+
+if [ ${#alerts[@]} -gt 0 ]; then
+  (IFS='|'; printf '%s' "${alerts[*]}") | sed 's/|/ · /g' > "$ND_RUN/alert"
+else
+  : > "$ND_RUN/alert"
+fi
+exit 0

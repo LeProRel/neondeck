@@ -1,0 +1,14 @@
+#!/bin/sh
+# NeonDeck OS - démarrage du bureau (lancé par « deck gui » / startx)
+ROTATE=$(sed -n 's/^ROTATE=//p' /etc/neondeck.conf 2>/dev/null)
+xrdb -nocpp -merge /opt/neondeck/config/Xresources
+[ -f "$HOME/.Xresources" ] && xrdb -nocpp -merge "$HOME/.Xresources"
+LAYOUT=$(sed -n 's/^XKBLAYOUT=//p' /etc/default/keyboard 2>/dev/null | tr -d '"')
+setxkbmap "${LAYOUT:-fr}" 2>/dev/null
+case "$ROTATE" in
+  90)  xrandr -o right ;;
+  180) xrandr -o inverted ;;
+  270) xrandr -o left ;;
+esac
+xsetroot -cursor_name left_ptr -solid "#0a0a14"
+exec i3

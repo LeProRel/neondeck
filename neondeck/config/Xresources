@@ -1,0 +1,30 @@
+! NeonDeck OS - couleurs néon du terminal graphique (urxvt)
+*.background: #0a0a14
+*.foreground: #c8c8e0
+*.cursorColor: #ff2bd6
+*.color0:  #0a0a14
+*.color1:  #ff2a6d
+*.color2:  #05ffa1
+*.color3:  #ffd319
+*.color4:  #3d5afe
+*.color5:  #ff2bd6
+*.color6:  #00e5ff
+*.color7:  #c8c8e0
+*.color8:  #3c3c5a
+*.color9:  #ff5c8a
+*.color10: #5cffc0
+*.color11: #fff38a
+*.color12: #8c9eff
+*.color13: #ff6be6
+*.color14: #7df9ff
+*.color15: #ffffff
+URxvt.font: xft:Terminus:size=12,xft:DejaVu Sans Mono:size=10
+URxvt.scrollBar: false
+URxvt.internalBorder: 6
+URxvt.saveLines: 5000
+URxvt.cursorBlink: true
+URxvt.urgentOnBell: true
+URxvt.iso14755: false
+Xft.antialias: true
+Xft.hinting: true
+Xft.rgba: rgb

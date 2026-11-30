@@ -1,0 +1,5 @@
+# nom: Navigateur web
+# desc: Un vrai navigateur web (lent avec 1 Go de RAM : w3m reste dispo dans le terminal).
+# taille: ~350 Mo
+# requiert: bureau
+chromium|chromium-browser|firefox-esr

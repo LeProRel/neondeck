@@ -1,0 +1,127 @@
+# NeonDeck OS - fonctions communes (sourcé par install.sh, deck et deck-monitor)
+# shellcheck shell=bash
+
+ND_DIR="${ND_DIR:-/opt/neondeck}"
+ND_STATE=/var/lib/neondeck
+ND_CONF=/etc/neondeck.conf
+ND_RUN=/run/neondeck
+BOOT_DIR=/boot/firmware
+[ -d "$BOOT_DIR" ] || BOOT_DIR=/boot
+
+if [ -t 1 ]; then
+  C_MAG=$'\e[95m'; C_CYA=$'\e[96m'; C_GRN=$'\e[92m'; C_YEL=$'\e[93m'
+  C_RED=$'\e[91m'; C_DIM=$'\e[2m'; C_B=$'\e[1m'; C_0=$'\e[0m'
+else
+  C_MAG=; C_CYA=; C_GRN=; C_YEL=; C_RED=; C_DIM=; C_B=; C_0=
+fi
+
+say()  { printf '%s[»]%s %s\n' "$C_MAG" "$C_0" "$*"; }
+ok()   { printf '%s[+]%s %s\n' "$C_GRN" "$C_0" "$*"; }
+warn() { printf '%s[!]%s %s\n' "$C_YEL" "$C_0" "$*" >&2; }
+die()  { printf '%s[x]%s %s\n' "$C_RED" "$C_0" "$*" >&2; exit 1; }
+
+ask_yes() { # ask_yes "Question" -> 0 si oui (Entrée = oui)
+  local a
+  read -r -p "$1 [O/n] " a </dev/tty || return 1
+  [[ -z "$a" || "$a" =~ ^[oOyY] ]]
+}
+
+# ---------- réglages /etc/neondeck.conf ----------
+conf_get() { # conf_get CLE [defaut]
+  local v
+  v="$(sed -n "s/^$1=//p" "$ND_CONF" 2>/dev/null | tail -n1)"
+  v="${v%\"}"; v="${v#\"}"
+  printf '%s' "${v:-${2-}}"
+}
+conf_set() { # conf_set CLE VALEUR
+  touch "$ND_CONF"
+  if grep -q "^$1=" "$ND_CONF"; then
+    sed -i "s|^$1=.*|$1=$2|" "$ND_CONF"
+  else
+    echo "$1=$2" >> "$ND_CONF"
+  fi
+}
+
+# ---------- utilisateur principal ----------
+nd_user() {
+  local u="${SUDO_USER:-$(id -un)}"
+  if [ -z "$u" ] || [ "$u" = root ]; then
+    u="$(getent passwd 1000 | cut -d: -f1)"
+  fi
+  printf '%s' "$u"
+}
+user_home() { getent passwd "$1" | cut -d: -f6; }
+add_user_groups() { # add_user_groups user groupe...
+  local u="$1" g; shift
+  for g in "$@"; do
+    getent group "$g" >/dev/null && usermod -aG "$g" "$u"
+  done
+}
+
+# ---------- espace disque ----------
+disk_free_mb()  { df -Pm "${1:-/}" | awk 'NR==2{print $4}'; }
+disk_total_mb() { df -Pm "${1:-/}" | awk 'NR==2{print $2}'; }
+disk_used_pct() { df -P "${1:-/}" | awk 'NR==2{gsub("%","",$5); print $5}'; }
+human_mb() { awk -v m="${1:-0}" 'BEGIN{ if (m>=1024) printf "%.1f Go", m/1024; else printf "%d Mo", m }'; }
+bar() { # bar POURCENT LARGEUR
+  local p="${1:-0}" w="${2:-20}" n i s=""
+  n=$(( p * w / 100 ))
+  for ((i=0; i<w; i++)); do if (( i < n )); then s+="#"; else s+="-"; fi; done
+  printf '[%s]' "$s"
+}
+
+# ---------- paquets ----------
+APT_OPTS=(-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
+pkg_available() { apt-cache show "$1" >/dev/null 2>&1; }
+pkg_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
+
+resolve_alts() { # "a|b|c" -> premier paquet disponible
+  local IFS='|' p
+  for p in $1; do
+    pkg_available "$p" && { echo "$p"; return 0; }
+  done
+  return 1
+}
+
+apt_lists_fresh() { # vrai si la liste des paquets a moins de 24 h
+  [ -n "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null | head -n1)" ]
+}
+apt_update() {
+  local i
+  for i in 1 2 3 4 5; do
+    apt-get "${APT_OPTS[@]}" update && return 0
+    warn "Pas de réponse des serveurs de paquets (essai $i/5), nouvel essai dans 20 s…"
+    sleep 20
+  done
+  return 1
+}
+apt_update_if_old() { apt_lists_fresh || apt_update; }
+
+apt_estimate() { # apt_estimate paquets... -> "Mo_installés Mo_téléchargés"
+  LC_ALL=C apt-get "${APT_OPTS[@]}" install --assume-no --no-install-recommends "$@" 2>/dev/null | awk '
+    function mb(v, u) { gsub(",", "", v); sub("/.*", "", u)
+      if (u == "kB") return v / 1024; if (u == "MB") return v; if (u == "GB") return v * 1024
+      if (u == "B") return v / 1048576; return 0 }
+    /^Need to get/          { dl = mb($4, $5) }
+    /^After this operation/ { if ($0 ~ /used/) inst = mb($4, $5) }
+    END { printf "%d %d\n", inst + 0.5, dl + 0.5 }'
+}
+
+apt_install() { # installe sans les paquets "recommandés" (économise la carte SD)
+  local rc
+  DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y --no-install-recommends "$@"
+  rc=$?
+  apt-get clean
+  return $rc
+}
+
+apt_install_available() { # n'installe que les paquets qui existent (ignore les autres)
+  local ok_pkgs=() miss=() line p
+  for line in "$@"; do
+    if p="$(resolve_alts "$line")"; then ok_pkgs+=("$p"); else miss+=("$line"); fi
+  done
+  [ ${#miss[@]} -gt 0 ] && warn "Paquets introuvables, ignorés : ${miss[*]}"
+  [ ${#ok_pkgs[@]} -eq 0 ] && return 0
+  apt_install "${ok_pkgs[@]}"
+}

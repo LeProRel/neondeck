@@ -1,0 +1,111 @@
+# NeonDeck OS - bureau i3.  Touche principale : Alt (présente sur tous les claviers).
+set $mod Mod1
+font pango:DejaVu Sans Mono 10
+
+set $bg   #0a0a14
+set $fg   #c8c8e0
+set $mag  #ff2bd6
+set $cyan #00e5ff
+set $vio  #7b61ff
+set $red  #ff2a6d
+set $dim  #1a1a2e
+
+# couleurs              bordure  fond  texte    indicateur  bordure-fenêtre
+client.focused          $mag     $mag  $bg      $cyan       $mag
+client.focused_inactive $vio     $bg   $fg      $vio        $vio
+client.unfocused        $dim     $bg   #6c6c8a  $dim        $dim
+client.urgent           $red     $red  $bg      $red        $red
+
+default_border pixel 2
+default_floating_border pixel 2
+gaps inner 4
+floating_modifier $mod
+focus_follows_mouse no
+
+exec_always --no-startup-id feh --no-fehbg --bg-fill /opt/neondeck/config/wallpaper.png
+exec --no-startup-id dunst -config /opt/neondeck/config/dunstrc
+exec --no-startup-id /opt/neondeck/bin/deck-aide --bienvenue
+
+# Aide : toutes les touches
+bindsym $mod+F1 exec --no-startup-id /opt/neondeck/bin/deck-aide
+
+# Applications
+bindsym $mod+Return exec urxvt
+bindsym $mod+d exec rofi -show drun -show-icons -theme /opt/neondeck/config/rofi-neon.rasi
+bindsym $mod+Shift+d exec rofi -show run -theme /opt/neondeck/config/rofi-neon.rasi
+bindsym $mod+m exec urxvt -e deck
+bindsym Print exec scrot "$HOME/captures/%Y-%m-%d_%H%M%S.png"
+
+# Fenêtres
+bindsym $mod+q kill
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+bindsym $mod+Shift+Left move left
+bindsym $mod+Shift+Down move down
+bindsym $mod+Shift+Up move up
+bindsym $mod+Shift+Right move right
+bindsym $mod+h split h
+bindsym $mod+v split v
+bindsym $mod+f fullscreen toggle
+bindsym $mod+s layout stacking
+bindsym $mod+z layout tabbed
+bindsym $mod+e layout toggle split
+bindsym $mod+Shift+space floating toggle
+bindsym $mod+space focus mode_toggle
+
+# Bureaux virtuels : Alt + touche 1..0 de la rangée du haut (marche aussi en AZERTY)
+bindcode $mod+10 workspace number 1
+bindcode $mod+11 workspace number 2
+bindcode $mod+12 workspace number 3
+bindcode $mod+13 workspace number 4
+bindcode $mod+14 workspace number 5
+bindcode $mod+15 workspace number 6
+bindcode $mod+16 workspace number 7
+bindcode $mod+17 workspace number 8
+bindcode $mod+18 workspace number 9
+bindcode $mod+19 workspace number 10
+bindcode $mod+Shift+10 move container to workspace number 1
+bindcode $mod+Shift+11 move container to workspace number 2
+bindcode $mod+Shift+12 move container to workspace number 3
+bindcode $mod+Shift+13 move container to workspace number 4
+bindcode $mod+Shift+14 move container to workspace number 5
+bindcode $mod+Shift+15 move container to workspace number 6
+bindcode $mod+Shift+16 move container to workspace number 7
+bindcode $mod+Shift+17 move container to workspace number 8
+bindcode $mod+Shift+18 move container to workspace number 9
+bindcode $mod+Shift+19 move container to workspace number 10
+
+# i3 lui-même
+bindsym $mod+Shift+c reload
+bindsym $mod+Shift+r restart
+bindsym $mod+Shift+e exec i3-nagbar -t warning -m "Quitter le bureau et revenir au terminal ?" -B "Oui" "i3-msg exit"
+
+mode "taille" {
+  bindsym Left resize shrink width 5 px or 5 ppt
+  bindsym Right resize grow width 5 px or 5 ppt
+  bindsym Up resize shrink height 5 px or 5 ppt
+  bindsym Down resize grow height 5 px or 5 ppt
+  bindsym Return mode "default"
+  bindsym Escape mode "default"
+}
+bindsym $mod+r mode "taille"
+
+bar {
+  status_command i3status -c /opt/neondeck/config/i3status.conf
+  position top
+  font pango:DejaVu Sans Mono 11
+  # Souris : clic gauche sur la barre = applications, clic droit = menu deck
+  bindsym button1 exec rofi -show drun -show-icons -theme /opt/neondeck/config/rofi-neon.rasi
+  bindsym button3 exec urxvt -e deck
+  colors {
+    background $bg
+    statusline $cyan
+    separator  $vio
+    focused_workspace  $mag $mag $bg
+    active_workspace   $vio $bg  $fg
+    inactive_workspace $bg  $bg  #6c6c8a
+    urgent_workspace   $red $red $bg
+  }
+}

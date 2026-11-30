@@ -1,0 +1,12 @@
+[Unit]
+Description=NeonDeck OS : couleurs neon de la console et mode d'energie
+After=systemd-vconsole-setup.service console-setup.service
+Before=getty.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/neondeck/bin/deck boot-apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

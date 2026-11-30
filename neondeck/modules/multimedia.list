@@ -1,0 +1,13 @@
+# nom: Multimédia & rétro
+# desc: Musique (cmus), vidéo (mpv, marche même sans bureau), images, émulateurs RetroArch.
+# taille: ~200 Mo (+150 Mo avec le bureau)
+mpv
+cmus
+alsa-utils
+fbi
+gui:retroarch
+gui:libretro-nestopia
+gui:libretro-gambatte
+gui:libretro-mgba
+gui:libretro-snes9x
+gui:libretro-genesisplusgx

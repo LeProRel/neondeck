@@ -1,0 +1,246 @@
+# NeonDeck OS : un système pour ton cyberdeck (Raspberry Pi 3)
+
+NeonDeck OS, c'est **Raspberry Pi OS Lite 64 bits** (Debian Trixie, le système officiel, stable et à jour)
+plus une **couche NeonDeck** qui le transforme en cyberdeck :
+
+- un terminal néon (cyan, magenta, violet) avec une barre d'état : batterie, température, RAM, place sur la SD, IP, heure ;
+- la commande **`deck`** : un menu pour tout régler sans connaître Linux par cœur ;
+- un **bureau graphique ultra-léger** (i3), lancé seulement quand tu en as besoin (`deck gui`), pour économiser la RAM et la batterie ;
+- des **modules à la carte** : réseau, électronique, radio, programmation, multimédia, navigateur. La place est vérifiée **avant** chaque installation ;
+- une **surveillance automatique** de la carte SD, de la batterie et de l'alimentation ;
+- le français et le clavier AZERTY partout.
+
+---
+
+## 1. Ce qu'il te faut
+
+- Un Raspberry Pi 3 et une alimentation correcte (5 V / 2,5 A), ou ta batterie ;
+- une carte microSD de 16 Go ou plus ;
+- un écran (n'importe quel HDMI pour commencer) et un clavier USB ;
+- **Raspberry Pi Imager** sur le PC : <https://www.raspberrypi.com/software/>
+
+## 2. Installation (environ 10 minutes de ta part)
+
+### Étape A : flasher la carte avec Raspberry Pi Imager
+
+1. Ouvre Raspberry Pi Imager.
+2. **Appareil** : Raspberry Pi 3.
+3. **Système** : *Raspberry Pi OS (other)* puis **Raspberry Pi OS Lite (64-bit)**.
+4. **Stockage** : ta carte microSD de 16 Go. ⚠️ Vérifie bien que c'est la carte : tout ce qu'elle contient sera effacé.
+5. Dans la **personnalisation**, remplis :
+   - **Nom d'hôte** : `neondeck` ;
+   - **Localisation** : fuseau `Europe/Paris`, clavier `fr` ;
+   - **Utilisateur** : le nom et le mot de passe de ton choix (retiens-les !) ;
+   - **Wi-Fi** : le nom de ta box, son mot de passe, pays `FR` ;
+   - **SSH** : active-le si tu veux contrôler le Pi depuis ton PC (facultatif).
+6. Lance l'écriture et attends la fin.
+
+> Ton mot de passe et celui du Wi-Fi ne sont tapés que dans Imager : NeonDeck n'y touche jamais.
+
+### Étape B : ajouter NeonDeck sur la carte
+
+1. Retire puis remets la carte dans le PC. Une petite partition **bootfs** apparaît.
+   Si elle n'apparaît pas (fréquent avec les lecteurs de cartes Realtek), c'est qu'elle n'a pas de lettre : ouvre
+   **Gestion des disques** (clic droit sur Démarrer), fais un clic droit sur la partition FAT32 de 512 Mo de la carte,
+   puis **Modifier la lettre de lecteur** > **Ajouter**. ⚠️ Si Windows propose de *formater* : **Annuler** !
+2. Double-clique sur **`PREPARER-CARTE.bat`**.
+3. Le script trouve la carte tout seul, copie le dossier `neondeck` (environ 120 Ko) et programme l'installation au premier démarrage.
+   Il ne formate rien et n'efface rien. Une copie de `user-data` est gardée sous le nom `user-data.avant-neondeck`.
+
+### Étape C : premier démarrage
+
+1. Éjecte la carte proprement, mets-la dans le Pi, branche l'écran et le clavier, **puis** l'alimentation.
+2. Le Pi démarre, se connecte au Wi-Fi et installe NeonDeck tout seul. Ça prend **15 à 40 minutes** ; il redémarre à la fin.
+3. Connecte-toi : le logo NEONDECK apparaît. Tape **`deck`** pour ouvrir le menu.
+
+Si l'installation automatique n'a pas eu lieu (pas de Wi-Fi, par exemple), connecte-toi et tape :
+
+```
+sudo bash /boot/firmware/neondeck/install.sh
+```
+
+---
+
+## 3. Utilisation
+
+### La commande `deck`
+
+| Commande | Effet |
+|---|---|
+| `deck` | ouvre le menu |
+| `deck gui` | lance le bureau graphique (Alt+Shift+E pour revenir au terminal) |
+| `deck module list` | liste les modules |
+| `deck module install reseau` | installe un module (la place est vérifiée avant) |
+| `deck module remove reseau` | retire un module et libère la place |
+| `deck space` | place sur la carte SD et ce qu'on peut nettoyer |
+| `deck space clean` | nettoie sans risque (cache, journaux, temporaires) |
+| `deck wifi` | change de réseau Wi-Fi |
+| `deck power eco` / `normal` / `perf` | mode d'énergie |
+| `deck screen ...` | réglages de l'écran (voir plus bas) |
+| `deck status` | infos détaillées (température, alimentation, batterie…) |
+| `deck update` | met à jour le système (la place est vérifiée avant) |
+| `deck note` | ouvre une note du jour dans `~/notes` |
+| `deck autologin on` | démarre sans demander le mot de passe |
+
+### Raccourcis du terminal (tmux)
+
+On appuie d'abord sur **Ctrl+b**, on lâche, puis on tape la touche :
+
+| Touche | Effet |
+|---|---|
+| `c` | nouvel onglet |
+| `n` / `p` | onglet suivant / précédent |
+| `\|` / `-` | couper l'écran en deux (vertical / horizontal) |
+| flèches | passer d'une moitié à l'autre |
+| `m` | ouvrir le menu `deck` dans un onglet |
+| `d` | quitter tmux (tout reste ouvert en arrière-plan) |
+
+### Raccourcis du bureau (i3) : touche **Alt** (à gauche de l'espace, pas Alt Gr)
+
+Le bureau démarre **vide** : c'est normal, les fenêtres s'ouvrent au clavier, et chaque nouvelle fenêtre
+prend automatiquement toute la place disponible. Un rappel des touches s'affiche à l'ouverture et reste dans la barre du haut.
+
+| Touche | Effet |
+|---|---|
+| **Alt+F1** | **affiche toutes les touches** |
+| Alt+d | ouvrir une application : tape le début du nom (ex. `chrom`) puis Entrée |
+| Alt+Entrée | terminal |
+| clic gauche sur la barre du haut | ouvrir une application |
+| clic droit sur la barre du haut | menu `deck` |
+| Alt+q | fermer la fenêtre |
+| Alt+flèches | changer de fenêtre (Alt+Shift+flèches pour la déplacer) |
+| Alt+1 … Alt+0 | bureaux virtuels 1 à 10 |
+| Alt+f | plein écran |
+| Alt+r | redimensionner (flèches, puis Entrée) |
+| Alt+m | menu `deck` |
+| Impr écran | capture dans `~/captures` |
+| Alt+Shift+E | quitter le bureau |
+
+### Outils toujours présents
+
+`mc` (fichiers), `micro` (éditeur simple : Ctrl+S enregistre, Ctrl+Q quitte), `btop` / `htop` (moniteur),
+`ncdu` (ce qui prend de la place), `w3m` (web en mode texte), `nmtui` (réseau), `git`, `curl`.
+
+### Mises à jour (sans sortir la carte)
+
+```
+deck update            # cherche une nouvelle version de NeonDeck sur GitHub, l'installe, puis met à jour le système
+deck update --check    # regarde seulement s'il y a du nouveau
+```
+
+Le cyberdeck vérifie aussi **tout seul toutes les 12 heures** quand il a Internet. Si une nouvelle version existe,
+c'est écrit au démarrage du terminal, dans la barre d'état (`MAJ 1.3`) et dans le menu `deck`.
+Les nouvelles versions sont publiées dans le dépôt GitHub indiqué dans `/opt/neondeck/UPDATE_REPO`
+(pour en changer : `UPDATE_REPO=…` dans `/etc/neondeck.conf`).
+Sans Internet, la mise à jour par la carte SD marche toujours : `PREPARER-CARTE.bat` sur le PC, puis `deck update`.
+
+---
+
+## 4. Les modules
+
+Les tailles sont des estimations : **le chiffre exact s'affiche avant chaque installation**, et l'installation est refusée s'il ne
+resterait pas au moins 1 Go libre.
+
+| Module | Contenu | Taille |
+|---|---|---|
+| `bureau` | bureau i3, terminal néon, lanceur, notifications | ~250 Mo |
+| `reseau` | nmap, tshark, aircrack-ng, wavemon, arp-scan, bettercap… (+ Wireshark si le bureau est installé) | ~300 Mo |
+| `electronique` | GPIO (gpiozero, lgpio), I2C, SPI, série (minicom), avrdude (+ PulseView) | ~80 Mo |
+| `radio` | RTL-SDR : rtl_fm, rtl_433, multimon-ng (+ Gqrx) | ~40 Mo (+400 Mo pour Gqrx) |
+| `dev` | Python (pip, venv), compilateur C, sqlite, ripgrep, shellcheck (+ Geany) | ~250 Mo |
+| `multimedia` | cmus (musique), mpv (vidéo, marche même sans bureau) (+ RetroArch et 5 émulateurs) | ~200 Mo (+150 Mo) |
+| `navigateur` | Chromium (lent avec 1 Go de RAM, mais ça dépanne) | ~350 Mo |
+
+Les parties graphiques (entre parenthèses) s'ajoutent toutes seules quand le module `bureau` est installé.
+Avec tous les modules, il reste environ 7 Go libres sur ta carte de 16 Go.
+
+> ⚠️ **Réseau & sécurité** : n'utilise ces outils que sur **ton** réseau ou avec une autorisation écrite. Scanner ou attaquer
+> le réseau de quelqu'un d'autre est illégal. Le Wi-Fi intégré du Pi 3 ne gère pas le « mode moniteur » : pour aircrack-ng,
+> il faut une clé Wi-Fi USB compatible.
+
+> 🎮 **Rétro** : RetroArch est livré sans jeux. Mets **tes propres** sauvegardes de jeux dans `~/roms`.
+
+---
+
+## 5. Espace disque : ce qui est surveillé
+
+**Sur le PC** : le projet ne pèse que quelques centaines de Ko, et Imager télécharge environ 500 Mo.
+
+**Sur la carte SD du cyberdeck** :
+- la documentation et les traductions inutiles ne sont pas installées (plusieurs centaines de Mo gagnés) ;
+- les paquets téléchargés sont effacés après chaque installation ;
+- les journaux système sont limités à 50 Mo ;
+- **à 85 %** : une alerte s'affiche dans la barre d'état et au démarrage ;
+- **à 95 %** : un nettoyage automatique se lance, et un message prévient s'il ne suffit pas ;
+- `deck space` montre ce qui prend de la place, et `deck space clean` fait le ménage.
+
+Les seuils se changent dans `/etc/neondeck.conf` (`DISK_WARN`, `DISK_CRIT`, `MARGIN_MB`).
+
+---
+
+## 6. Batterie et énergie
+
+- **Alerte de sous-tension** : si l'alimentation est trop faible (problème courant avec les batteries), « SOUS-TENSION »
+  s'affiche en rouge dans la barre d'état.
+- **Jauge de batterie**, détectée automatiquement :
+  - les cartes batterie qui ont un pilote Linux ;
+  - **PiSugar** (avec son logiciel installé) ;
+  - les **UPS HAT Waveshare** et leurs clones (puce INA219 aux adresses I2C 0x42 / 0x43). Dans ce cas, le pourcentage est une estimation tirée de la tension.
+  - une simple powerbank n'a pas de jauge : la barre affiche alors seulement les alertes.
+- **Arrêt propre automatique** à 5 % de batterie, pour protéger la carte SD (`BAT_SHUTDOWN` dans `/etc/neondeck.conf`).
+- `deck power eco` : processeur ralenti, Bluetooth coupé, LED éteintes. C'est l'autonomie maximale.
+  `deck power normal` remet les réglages standards.
+
+---
+
+## 7. L'écran (pour plus tard)
+
+Par défaut, NeonDeck fonctionne avec **n'importe quel écran HDMI**. Quand tu auras choisi le tien :
+
+```
+deck screen hdmi 1024x600      # petit écran HDMI qui s'affiche mal : forcer sa résolution
+deck screen dsi                # écran tactile officiel Raspberry Pi 7"
+deck screen dsi2               # Raspberry Pi Touch Display 2
+deck screen spi piscreen       # écran SPI 3,5" sur GPIO (le nom de l'« overlay » est dans sa doc)
+deck screen rotate 180         # tourner l'image (console + bureau)
+deck screen font grande        # texte plus gros dans la console
+```
+
+Puis redémarre : `sudo reboot`. Les fichiers d'origine sont sauvegardés sous `config.txt.avant-neondeck` et
+`cmdline.txt.avant-neondeck`. Donne-moi le modèle exact de ton écran quand tu l'auras, et je t'indiquerai le bon réglage.
+
+---
+
+## 8. Dépannage
+
+| Problème | Solution |
+|---|---|
+| L'installation ne s'est pas lancée | `sudo bash /boot/firmware/neondeck/install.sh` |
+| Suivre l'installation | `deck log` (ou `tail -f /var/log/neondeck-install.log`) |
+| Pas de Wi-Fi | `deck wifi` |
+| Je ne veux pas tmux au démarrage | `touch ~/.neondeck-sans-tmux` |
+| Revenir au terminal depuis le bureau | Alt+Shift+E |
+| La carte est pleine | `deck space`, puis `deck space clean`, ou `deck module remove …` |
+| Mettre à jour NeonDeck | `deck update` (voir « Mises à jour » plus haut) |
+
+---
+
+## 9. Contenu du projet
+
+```
+PREPARER-CARTE.bat      à double-cliquer après le flash (lance preparer-carte.ps1)
+preparer-carte.ps1      copie NeonDeck sur la carte et programme l'installation
+LISEZ-MOI.md            ce guide
+outils/make-wallpaper.py   génère le fond d'écran néon
+neondeck/               ce qui va sur la carte puis dans /opt/neondeck
+  install.sh            installation de la base (sur le Pi)
+  bin/deck              le menu et toutes les commandes deck
+  bin/deck-monitor      surveillance chaque minute (SD, batterie, alimentation)
+  bin/deck-battery      lecture de la jauge de batterie
+  bin/deck-status       barre d'état du terminal
+  bin/deck-banner       écran d'accueil
+  lib/common.sh         fonctions partagées
+  modules/*.list        contenu de chaque module
+  config/               thème néon : console, tmux, i3, terminal, lanceur, fond d'écran
+  systemd/              services de démarrage et de surveillance
+```

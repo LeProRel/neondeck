@@ -1,0 +1,18 @@
+NEONDECK // BUREAU    (Alt = la touche à gauche de l'espace)
+
+ Alt + d             ouvrir une application (Chromium...)
+ Alt + Entrée        ouvrir un terminal
+ Alt + q             fermer la fenêtre
+ Alt + flèches       passer d'une fenêtre à l'autre
+ Alt + Maj + flèches déplacer la fenêtre
+ Alt + f             plein écran (on/off)
+ Alt + z             fenêtres en onglets   (Alt + e : côte à côte)
+ Alt + 1 ... 0       changer de bureau virtuel
+ Alt + m             menu deck (modules, Wi-Fi, écran...)
+ Alt + F1            cette aide
+ Alt + Maj + E       quitter le bureau et revenir au terminal
+
+ Souris : clic gauche sur la barre du haut = applications
+          clic droit sur la barre du haut  = menu deck
+
+ (Échap pour fermer)
