@@ -252,8 +252,8 @@ Puis redémarre : `sudo reboot`. Les fichiers d'origine sont sauvegardés sous `
 
 ## 9. Le boîtier imprimé en 3D
 
-Un boîtier à clapet (écran 5" dans le couvercle, clavier Rii Mini i8 rangé sur la base) est fourni dans
-[`boitier/`](boitier/LISEZ-MOI-BOITIER.md) : 5 fichiers STL prêts à imprimer, et le modèle OpenSCAD réglable.
+Un boîtier fin à clapet (4 cm d'épaisseur : écran 5", clavier Rii Mini i8, Pi + PiSugar dans un dos à l'arrière) est fourni dans
+[`boitier/`](boitier/LISEZ-MOI-BOITIER.md) : les fichiers STL prêts à imprimer, et le modèle OpenSCAD réglable.
 
 ---
 
