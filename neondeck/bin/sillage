@@ -1,0 +1,1205 @@
+#!/usr/bin/env python3
+"""Sillage - motos de lumière en réseau, le jeu de NeonDeck OS.
+
+Chaque moto laisse derrière elle un mur de lumière. Touche un mur, un sillage
+ou une autre moto : tu es éliminé. Le dernier en piste gagne la manche.
+
+  sillage                        menu
+  sillage --solo [N]             partie contre N bots (3 par défaut)
+  sillage --heberger             héberge une partie (Wi-Fi + Internet)
+  sillage --rejoindre ADRESSE    rejoint une partie (ex. 192.168.1.20 ou 82.64.1.2:47800)
+  sillage --serveur [--port P] [--bots N] [--nom NOM]
+                                 serveur seul, sans écran (PC, NAS, serveur...)
+"""
+import json
+import locale
+import math
+import os
+import random
+import select
+import selectors
+import socket
+import sys
+import threading
+import time
+from collections import Counter, deque
+
+VERSION = 1                 # version du protocole réseau
+PORT = 47800                # TCP : la partie
+DISCO_PORT = 47801          # UDP : annonce des parties sur le Wi-Fi
+TICK = 0.1                  # 10 déplacements par seconde
+MAX_PLAYERS = 6
+WIN_POINTS = 5              # manches à gagner pour remporter la partie
+LOBBY_WAIT = 10.0           # départ automatique dans le salon
+COUNTDOWN = 3.0
+END_PAUSE = 3.0
+CHAMPION_PAUSE = 6.0
+CLIENT_TIMEOUT = 20.0
+MAX_LINE = 1024
+DIRS = {'U': (0, -1), 'D': (0, 1), 'L': (-1, 0), 'R': (1, 0)}
+OPPOSITE = {'U': 'D', 'D': 'U', 'L': 'R', 'R': 'L'}
+BOT_NAMES = ['Vecteur', 'Pixel', 'Octet', 'Photon', 'Quartz', 'Neutrino']
+CONFIG = os.path.expanduser('~/.config/neondeck/sillage.json')
+
+
+def clean_name(name, size=12):
+    name = ''.join(c for c in str(name) if c.isprintable() and c not in '"\\')[:size].strip()
+    return name or 'Joueur'
+
+
+def encode(msg):
+    return (json.dumps(msg, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
+
+
+# =================================================================== RÈGLES
+class Game:
+    """Les règles. Seul le serveur les applique : les joueurs ne font qu'afficher."""
+
+    def __init__(self):
+        self.w, self.h = 40, 20
+        self.players = {}           # id -> joueur
+        self.grid = {}              # (x, y) -> id du joueur qui a laissé ce sillage
+        self.round = 0
+
+    def add(self, pid, name, bot=False):
+        used = {p['name'] for p in self.players.values()}
+        base, n = name, 2
+        while name in used:
+            suffix = str(n)
+            name = base[:12 - len(suffix)] + suffix
+            n += 1
+        colors = {p['color'] for p in self.players.values()}
+        color = next((c for c in range(MAX_PLAYERS) if c not in colors), 0)
+        p = {'id': pid, 'name': name, 'bot': bot, 'color': color, 'score': 0,
+             'x': 0, 'y': 0, 'dir': 'R', 'alive': False, 'queue': deque()}
+        self.players[pid] = p
+        return p
+
+    def remove(self, pid):
+        return self.players.pop(pid, None)
+
+    def public(self, p):
+        return {k: p[k] for k in ('id', 'name', 'bot', 'color', 'score', 'x', 'y', 'dir', 'alive')}
+
+    def blocked(self, x, y):
+        return not (0 <= x < self.w and 0 <= y < self.h) or (x, y) in self.grid
+
+    def new_round(self, w, h):
+        self.w, self.h = w, h
+        self.grid = {}
+        self.round += 1
+        ps = list(self.players.values())
+        random.shuffle(ps)
+        cx, cy = (w - 1) / 2, (h - 1) / 2
+        start = random.uniform(0, 2 * math.pi)
+        for i, p in enumerate(ps):
+            a = start + 2 * math.pi * i / len(ps)
+            x = min(max(int(round(cx + math.cos(a) * w * 0.36)), 1), w - 2)
+            y = min(max(int(round(cy + math.sin(a) * h * 0.36)), 1), h - 2)
+            while (x, y) in self.grid:          # deux départs au même endroit : on décale
+                x = x + 1 if x < w - 2 else 1
+            dx, dy = (cx - x) / w, (cy - y) / h  # on part vers le centre de l'arène
+            p['dir'] = ('R' if dx > 0 else 'L') if abs(dx) >= abs(dy) else ('D' if dy > 0 else 'U')
+            p['x'], p['y'], p['alive'] = x, y, True
+            p['queue'].clear()
+            self.grid[(x, y)] = p['id']
+
+    def turn(self, pid, d):
+        p = self.players.get(pid)
+        if not p or not p['alive'] or d not in DIRS:
+            return
+        last = p['queue'][-1] if p['queue'] else p['dir']
+        if d != last and d != OPPOSITE[last] and len(p['queue']) < 3:
+            p['queue'].append(d)
+
+    def space(self, x, y, limit):
+        seen, todo = {(x, y)}, deque([(x, y)])
+        while todo and len(seen) < limit:
+            cx, cy = todo.popleft()
+            for dx, dy in DIRS.values():
+                c = (cx + dx, cy + dy)
+                if c not in seen and not self.blocked(*c):
+                    seen.add(c)
+                    todo.append(c)
+        return len(seen)
+
+    def bot_think(self, p):
+        if random.random() < 0.03:              # même les bots se trompent parfois
+            return
+        options = []
+        for d, (dx, dy) in DIRS.items():
+            if d == OPPOSITE[p['dir']]:
+                continue
+            nx, ny = p['x'] + dx, p['y'] + dy
+            if self.blocked(nx, ny):
+                continue
+            danger = any(abs(o['x'] - nx) + abs(o['y'] - ny) == 1
+                         for o in self.players.values() if o['alive'] and o is not p)
+            score = self.space(nx, ny, 150) - (8 if danger else 0) + (3 if d == p['dir'] else 0)
+            options.append((score + random.random() * 3, d))
+        if options:
+            p['queue'].clear()
+            p['queue'].append(max(options)[1])
+
+    def step(self):
+        """Avance toutes les motos d'une case. Renvoie la liste des motos qui roulaient."""
+        moving = [p for p in self.players.values() if p['alive']]
+        for p in moving:
+            if p['bot']:
+                self.bot_think(p)
+            if p['queue']:
+                p['dir'] = p['queue'].popleft()
+        targets = {p['id']: (p['x'] + DIRS[p['dir']][0], p['y'] + DIRS[p['dir']][1]) for p in moving}
+        count = Counter(targets.values())
+        for p in moving:
+            t = targets[p['id']]
+            if self.blocked(*t) or count[t] > 1:  # mur, sillage, ou deux motos sur la même case
+                p['alive'] = False
+            else:
+                p['x'], p['y'] = t
+        for p in moving:
+            if p['alive']:
+                self.grid[(p['x'], p['y'])] = p['id']
+        return moving
+
+
+# =================================================================== SERVEUR
+class Client:
+    def __init__(self, sock, addr):
+        self.sock, self.addr = sock, addr
+        self.inbuf, self.outbuf = b'', b''
+        self.pid = None
+        self.host = False
+        self.closed = False
+        self.seen = time.monotonic()
+        self.maxw, self.maxh = 40, 20
+
+
+class Server:
+    def __init__(self, bind='0.0.0.0', port=PORT, name='Partie Sillage', bots=0,
+                 announce=True, solo=False, log=None):
+        self.game = Game()
+        self.name = clean_name(name, 30)
+        self.announce, self.solo = announce, solo
+        self.log = log or (lambda text: None)
+        self.sel = selectors.DefaultSelector()
+        self.lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if os.name != 'nt':
+            self.lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.lsock.bind((bind, port))
+        self.lsock.listen(8)
+        self.lsock.setblocking(False)
+        self.port = self.lsock.getsockname()[1]
+        self.sel.register(self.lsock, selectors.EVENT_READ, None)
+        self.clients = {}
+        self.next_id = 1
+        self.state, self.deadline, self.champion = 'lobby', None, None
+        self.stop_flag = threading.Event()
+        self.udp = None
+        if announce:
+            self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for _ in range(bots):
+            self.add_bot()
+
+    # ---------- joueurs ----------
+    def new_id(self):
+        self.next_id += 1
+        return self.next_id - 1
+
+    def humans(self):
+        return [c for c in self.clients.values() if c.pid is not None]
+
+    def add_bot(self):
+        if len(self.game.players) >= MAX_PLAYERS:
+            return False
+        used = {p['name'] for p in self.game.players.values()}
+        name = next((n for n in BOT_NAMES if n not in used), 'Bot')
+        self.game.add(self.new_id(), name, bot=True)
+        return True
+
+    def remove_bot(self):
+        bots = [p for p in self.game.players.values() if p['bot']]
+        if bots:
+            self.game.remove(bots[-1]['id'])
+            self.broadcast({'t': 'left', 'id': bots[-1]['id']})
+            return True
+        return False
+
+    # ---------- envoi ----------
+    def send(self, c, msg):
+        if c.closed:
+            return
+        data = encode(msg) if isinstance(msg, dict) else msg
+        if not c.outbuf:
+            try:
+                n = c.sock.send(data)
+            except (BlockingIOError, InterruptedError):
+                n = 0
+            except OSError:
+                self.drop(c)
+                return
+            data = data[n:]
+        c.outbuf += data
+        if c.outbuf:
+            if len(c.outbuf) > 512 * 1024:
+                self.drop(c, 'connexion trop lente')
+                return
+            self.sel.modify(c.sock, selectors.EVENT_READ | selectors.EVENT_WRITE, c)
+
+    def flush(self, c):
+        try:
+            n = c.sock.send(c.outbuf)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            self.drop(c)
+            return
+        c.outbuf = c.outbuf[n:]
+        if not c.outbuf:
+            self.sel.modify(c.sock, selectors.EVENT_READ, c)
+
+    def broadcast(self, msg):
+        data = encode(msg)
+        for c in list(self.clients.values()):
+            if c.pid is not None:
+                self.send(c, data)
+
+    def lobby_msg(self):
+        left = None
+        if self.deadline is not None:
+            left = max(0, int(math.ceil(self.deadline - time.monotonic())))
+        return {'t': 'lobby', 'serveur': self.name, 'auto': left,
+                'players': [self.game.public(p) for p in self.game.players.values()]}
+
+    def round_msg(self):
+        g = self.game
+        left = max(0.0, self.deadline - time.monotonic()) if self.state == 'countdown' else 0
+        return {'t': 'round', 'n': g.round, 'w': g.w, 'h': g.h, 'c': round(left, 2),
+                'players': [g.public(p) for p in g.players.values()]}
+
+    # ---------- connexions ----------
+    def accept(self):
+        try:
+            sock, addr = self.lsock.accept()
+        except OSError:
+            return
+        if len(self.clients) >= 16:
+            sock.close()
+            return
+        sock.setblocking(False)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        c = Client(sock, addr)
+        self.clients[sock] = c
+        self.sel.register(sock, selectors.EVENT_READ, c)
+
+    def drop(self, c, reason=None):
+        if c.closed:
+            return
+        if reason:
+            try:
+                c.sock.send(encode({'t': 'error', 'text': reason}))
+            except OSError:
+                pass
+        c.closed = True
+        try:
+            self.sel.unregister(c.sock)
+        except (KeyError, ValueError):
+            pass
+        c.sock.close()
+        self.clients.pop(c.sock, None)
+        if c.pid is not None:
+            p = self.game.remove(c.pid)
+            if p:
+                self.log(f"{p['name']} est parti")
+                self.broadcast({'t': 'left', 'id': c.pid})
+                self.broadcast({'t': 'msg', 'text': f"{p['name']} a quitté la partie"})
+            if self.state == 'lobby':
+                self.broadcast(self.lobby_msg())
+
+    def read(self, c):
+        try:
+            data = c.sock.recv(4096)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            data = b''
+        if not data:
+            self.drop(c)
+            return
+        c.seen = time.monotonic()
+        c.inbuf += data
+        while b'\n' in c.inbuf and not c.closed:
+            line, c.inbuf = c.inbuf.split(b'\n', 1)
+            if len(line) > MAX_LINE:
+                self.drop(c, 'message trop long')
+                return
+            try:
+                msg = json.loads(line.decode('utf-8'))
+            except (ValueError, UnicodeDecodeError):
+                self.drop(c, 'message illisible')
+                return
+            if isinstance(msg, dict):
+                self.handle(c, msg)
+        if len(c.inbuf) > 4 * MAX_LINE:
+            self.drop(c, 'message trop long')
+
+    def handle(self, c, msg):
+        t = msg.get('t')
+        if c.pid is None:
+            if t != 'hello':
+                return
+            if msg.get('v') != VERSION:
+                self.drop(c, 'Version de Sillage différente : faites tous « deck update ».')
+                return
+            if len(self.game.players) >= MAX_PLAYERS and not self.remove_bot():
+                self.drop(c, 'La partie est pleine (6 joueurs).')
+                return
+            self.set_size(c, msg)
+            c.host = bool(msg.get('host')) and c.addr[0] in ('127.0.0.1', '::1')
+            c.pid = self.new_id()
+            p = self.game.add(c.pid, clean_name(msg.get('name', 'Joueur')))
+            self.log(f"{p['name']} arrive ({c.addr[0]})")
+            self.send(c, {'t': 'welcome', 'id': c.pid, 'name': p['name'], 'host': c.host,
+                          'serveur': self.name, 'v': VERSION})
+            if self.state == 'lobby':
+                self.deadline = None
+                self.broadcast(self.lobby_msg())
+            else:                                   # arrivée en pleine manche : spectateur
+                self.send(c, self.round_msg())
+                self.send(c, {'t': 'fill', 'cells': [[x, y, i] for (x, y), i in self.game.grid.items()]})
+                if self.state == 'end':
+                    self.send(c, {'t': 'msg', 'text': 'Tu joues dès la prochaine manche'})
+                self.broadcast({'t': 'join', 'p': self.game.public(p)})
+            return
+        if t == 'dir':
+            if self.state in ('countdown', 'play'):
+                self.game.turn(c.pid, msg.get('d'))
+        elif t == 'size':
+            self.set_size(c, msg)
+        elif t == 'quit':
+            self.drop(c)
+        elif t == 'start' and c.host and self.state == 'lobby':
+            if len(self.game.players) >= 2:
+                self.start_round()
+        elif t == 'bot' and c.host and self.state == 'lobby':
+            ok = self.add_bot() if msg.get('n', 1) > 0 else self.remove_bot()
+            if ok:
+                self.deadline = None
+                self.broadcast(self.lobby_msg())
+
+    def set_size(self, c, msg):
+        try:
+            c.maxw = min(max(int(msg.get('w', 40)), 16), 60)
+            c.maxh = min(max(int(msg.get('h', 20)), 8), 30)
+        except (TypeError, ValueError):
+            pass
+
+    # ---------- déroulement ----------
+    def start_round(self):
+        humans = self.humans()
+        if not humans or len(self.game.players) < 2:
+            self.to_lobby()
+            return
+        w = min(c.maxw for c in humans)
+        h = min(c.maxh for c in humans)
+        self.game.new_round(w, h)
+        self.state, self.deadline = 'countdown', time.monotonic() + COUNTDOWN
+        self.broadcast(self.round_msg())
+        self.log(f"Manche {self.game.round} ({w}x{h}, {len(self.game.players)} joueurs)")
+
+    def to_lobby(self):
+        self.state, self.deadline = 'lobby', None
+        for p in self.game.players.values():
+            p['alive'] = False
+        self.broadcast(self.lobby_msg())
+
+    def end_round(self):
+        alive = [p for p in self.game.players.values() if p['alive']]
+        winner = alive[0] if len(alive) == 1 else None
+        if winner:
+            winner['score'] += 1
+        champ = winner if winner and winner['score'] >= WIN_POINTS else None
+        self.champion = champ['id'] if champ else None
+        self.broadcast({'t': 'end', 'winner': winner['id'] if winner else None,
+                        'champion': self.champion,
+                        'scores': {str(i): p['score'] for i, p in self.game.players.items()}})
+        if winner:
+            self.log(f"{winner['name']} gagne la manche" + (' et la partie !' if champ else ''))
+        self.state = 'end'
+        self.deadline = time.monotonic() + (CHAMPION_PAUSE if champ else END_PAUSE)
+
+    def update(self, now):
+        g = self.game
+        if self.state == 'lobby':
+            ready = self.humans() and len(g.players) >= 2
+            if not ready:
+                self.deadline = None
+            elif self.deadline is None:
+                self.deadline = now + (1.0 if self.solo else LOBBY_WAIT)
+            elif now >= self.deadline:
+                self.start_round()
+        elif self.state == 'countdown':
+            if now >= self.deadline:
+                self.state = 'play'
+        elif self.state == 'play':
+            if not self.humans():
+                self.to_lobby()
+                return
+            moving = g.step()
+            self.broadcast({'t': 'tick', 'h': [[p['id'], p['x'], p['y'], int(p['alive'])] for p in moving]})
+            alive = sum(1 for p in g.players.values() if p['alive'])
+            if alive <= 1:
+                self.end_round()
+        elif self.state == 'end' and now >= self.deadline:
+            if self.champion is not None:
+                for p in g.players.values():
+                    p['score'] = 0
+                self.champion = None
+            if self.humans() and len(g.players) >= 2:
+                self.start_round()
+            else:
+                self.to_lobby()
+
+    def every_second(self, now):
+        for c in list(self.clients.values()):
+            if now - c.seen > CLIENT_TIMEOUT:
+                self.drop(c, 'plus de nouvelles du joueur')
+        if self.state == 'lobby' and self.humans():
+            self.broadcast(self.lobby_msg())
+        if self.udp:
+            info = {'jeu': 'sillage', 'v': VERSION, 'nom': self.name, 'port': self.port,
+                    'joueurs': len(self.game.players), 'max': MAX_PLAYERS,
+                    'etat': 'salon' if self.state == 'lobby' else 'en jeu'}
+            try:
+                self.udp.sendto(json.dumps(info).encode('utf-8'), ('<broadcast>', DISCO_PORT))
+            except OSError:
+                pass
+
+    def run(self):
+        next_tick = last_sec = time.monotonic()
+        try:
+            while not self.stop_flag.is_set():
+                timeout = max(0.0, min(next_tick - time.monotonic(), 0.2))
+                for key, mask in self.sel.select(timeout):
+                    c = key.data
+                    if c is None:
+                        self.accept()
+                        continue
+                    if mask & selectors.EVENT_READ and not c.closed:
+                        self.read(c)
+                    if mask & selectors.EVENT_WRITE and not c.closed:
+                        self.flush(c)
+                now = time.monotonic()
+                if now >= next_tick:
+                    self.update(now)
+                    next_tick += TICK
+                    if now - next_tick > 1.0:
+                        next_tick = now + TICK
+                if now - last_sec >= 1.0:
+                    last_sec = now
+                    self.every_second(now)
+        finally:
+            self.close()
+
+    def start_thread(self):
+        th = threading.Thread(target=self.run, daemon=True)
+        th.start()
+        return th
+
+    def stop(self):
+        self.stop_flag.set()
+
+    def close(self):
+        for c in list(self.clients.values()):
+            try:
+                c.sock.close()
+            except OSError:
+                pass
+        self.clients.clear()
+        for s in (self.lsock, self.udp):
+            if s:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        try:
+            self.sel.close()
+        except (OSError, ValueError):
+            pass
+
+
+# =================================================================== RÉSEAU (joueur)
+class Conn:
+    def __init__(self, host, port, timeout=5.0):
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock.settimeout(2.0)
+        self.buf = b''
+        self.closed = False
+        self.last_send = time.monotonic()
+
+    def send(self, msg):
+        if self.closed:
+            return
+        try:
+            self.sock.sendall(encode(msg))
+            self.last_send = time.monotonic()
+        except OSError:
+            self.closed = True
+
+    def poll(self):
+        msgs = []
+        while not self.closed:
+            try:
+                ready = select.select([self.sock], [], [], 0)[0]
+                if not ready:
+                    break
+                data = self.sock.recv(65536)
+            except OSError:
+                data = b''
+            if not data:
+                self.closed = True
+                break
+            self.buf += data
+        while b'\n' in self.buf:
+            line, self.buf = self.buf.split(b'\n', 1)
+            try:
+                m = json.loads(line.decode('utf-8'))
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if isinstance(m, dict):
+                msgs.append(m)
+        return msgs
+
+    def close(self):
+        if not self.closed:
+            self.send({'t': 'quit'})
+        self.closed = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def scan_games(duration=2.5):
+    """Écoute les annonces de parties sur le Wi-Fi."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if hasattr(socket, 'SO_REUSEPORT'):
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except OSError:
+            pass
+    found = {}
+    try:
+        s.bind(('', DISCO_PORT))
+        s.settimeout(0.3)
+        end = time.monotonic() + duration
+        while time.monotonic() < end:
+            try:
+                data, addr = s.recvfrom(2048)
+                info = json.loads(data.decode('utf-8'))
+                port = int(info.get('port', PORT))
+            except socket.timeout:
+                continue
+            except (ValueError, UnicodeDecodeError, AttributeError, TypeError):
+                continue
+            if isinstance(info, dict) and info.get('jeu') == 'sillage' and 0 < port < 65536:
+                found[(addr[0], port)] = info
+    except OSError:
+        pass
+    finally:
+        s.close()
+    return [(ip, port, info) for (ip, port), info in sorted(found.items())]
+
+
+def local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('192.0.2.1', 9))      # aucun paquet n'est envoyé : sert juste à trouver l'interface
+        return s.getsockname()[0]
+    except OSError:
+        return '127.0.0.1'
+    finally:
+        s.close()
+
+
+def parse_address(text):
+    text = text.strip()
+    if text.count(':') == 1:
+        host, port = text.split(':')
+        return host.strip(), int(port)
+    return text, PORT
+
+
+def load_config():
+    try:
+        with open(CONFIG, encoding='utf-8') as f:
+            cfg = json.load(f)
+            return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(cfg):
+    try:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(CONFIG, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f)
+    except OSError:
+        pass
+
+
+def default_name():
+    for var in ('USER', 'USERNAME', 'LOGNAME'):
+        if os.environ.get(var):
+            return clean_name(os.environ[var].capitalize())
+    return 'Joueur'
+
+
+# =================================================================== AFFICHAGE
+HELP = [
+    "Tu pilotes une moto qui laisse un mur de lumière derrière elle.",
+    "Touche un mur, un sillage (même le tien) ou une autre moto : éliminé !",
+    "Le dernier en piste gagne la manche. Premier à 5 manches : partie gagnée.",
+    "",
+    "Diriger : flèches, ou Z Q S D (AZERTY), ou W A S D      Quitter : Échap",
+    "",
+    "Jouer à plusieurs :",
+    " - Même Wi-Fi : un joueur choisit « Héberger une partie »,",
+    "   les autres « Rejoindre une partie sur le Wi-Fi ».",
+    " - Par Internet : celui qui héberge ouvre le port 47800 (TCP) de sa box",
+    "   vers son cyberdeck ; les autres choisissent « Rejoindre par adresse »",
+    "   et tapent son adresse IP publique (ex. 82.64.12.34).",
+]
+
+
+class View:
+    def __init__(self):
+        self.me = None
+        self.host = False
+        self.server = ''
+        self.state = 'connect'
+        self.w = self.h = 0
+        self.round = 0
+        self.players = {}
+        self.colors = {}
+        self.grid = {}
+        self.lobby = {}
+        self.changed = []
+        self.full = True
+        self.count_end = 0.0
+        self.go_until = 0.0
+        self.banner = ''
+        self.note, self.note_until = '', 0.0
+        self.error = ''
+
+    def say(self, text, seconds=3.0):
+        self.note, self.note_until = text, time.monotonic() + seconds
+        self.full = True
+
+    def apply(self, m):
+        t = m.get('t')
+        now = time.monotonic()
+        if t == 'welcome':
+            self.me, self.host, self.server = m.get('id'), m.get('host'), m.get('serveur', '')
+        elif t == 'lobby':
+            self.state, self.lobby, self.full = 'lobby', m, True
+            self.players = {p['id']: p for p in m.get('players', [])}
+            for p in self.players.values():
+                self.colors[p['id']] = p['color']
+        elif t == 'round':
+            self.state = 'countdown' if m.get('c', 0) > 0 else 'play'
+            self.w, self.h, self.round = m['w'], m['h'], m['n']
+            self.players = {p['id']: dict(p) for p in m['players']}
+            self.grid = {}
+            for p in self.players.values():
+                self.colors[p['id']] = p['color']
+                if p['alive']:
+                    self.grid[(p['x'], p['y'])] = p['id']
+            self.count_end = now + m.get('c', 0)
+            self.banner, self.full = '', True
+        elif t == 'fill':
+            for x, y, i in m.get('cells', []):
+                self.grid[(x, y)] = i
+            self.full = True
+        elif t == 'tick':
+            if self.state != 'play':
+                self.state, self.go_until, self.full = 'play', now + 0.8, True
+            for i, x, y, a in m.get('h', []):
+                p = self.players.get(i)
+                if not p:
+                    continue
+                if a:
+                    self.changed.append((p['x'], p['y']))
+                    p['x'], p['y'] = x, y
+                    self.grid[(x, y)] = i
+                else:
+                    p['alive'] = False
+                self.changed.append((p['x'], p['y']))
+        elif t == 'end':
+            self.state = 'end'
+            for k, v in m.get('scores', {}).items():
+                if int(k) in self.players:
+                    self.players[int(k)]['score'] = v
+            w, c = self.players.get(m.get('winner')), self.players.get(m.get('champion'))
+            if c:
+                self.banner = f">>> {c['name']} remporte la partie ! <<<"
+            elif w:
+                self.banner = 'Tu gagnes la manche !' if w['id'] == self.me else f"{w['name']} gagne la manche"
+            else:
+                self.banner = 'Égalité : personne ne gagne la manche'
+            self.full = True
+        elif t == 'join':
+            p = m['p']
+            self.players[p['id']] = p
+            self.colors[p['id']] = p['color']
+            self.say(f"{p['name']} arrive (il jouera à la prochaine manche)")
+        elif t == 'left':
+            self.players.pop(m.get('id'), None)
+            self.full = True
+        elif t == 'msg':
+            self.say(str(m.get('text', ''))[:80])
+        elif t == 'error':
+            self.error = str(m.get('text', 'Erreur'))[:120]
+
+
+class UI:
+    KEYS = {'z': 'U', 'w': 'U', 's': 'D', 'q': 'L', 'a': 'L', 'd': 'R'}
+
+    def __init__(self, scr, curses):
+        self.scr, self.C = scr, curses
+        enc = (locale.getpreferredencoding(False) or '').upper().replace('-', '')
+        self.utf8 = 'UTF8' in enc
+        self.trail, self.head = ('▓▓', '██') if self.utf8 else ('::', '##')
+        self.cfg = load_config()
+        self.name = clean_name(self.cfg.get('pseudo') or default_name())
+        C = curses
+        try:
+            C.curs_set(0)
+        except C.error:
+            pass
+        scr.keypad(True)
+        self.pc = [0] * 12
+        if C.has_colors():
+            C.start_color()
+            try:
+                C.use_default_colors()
+                bg = -1
+            except C.error:
+                bg = C.COLOR_BLACK
+            pal = [C.COLOR_CYAN, C.COLOR_MAGENTA, C.COLOR_GREEN, C.COLOR_YELLOW, C.COLOR_RED, C.COLOR_BLUE]
+            for i, col in enumerate(pal):
+                C.init_pair(i + 1, col, bg)
+                self.pc[i] = C.color_pair(i + 1)
+            C.init_pair(7, C.COLOR_MAGENTA, bg)
+            C.init_pair(8, C.COLOR_CYAN, bg)
+            C.init_pair(9, C.COLOR_RED, bg)
+            C.init_pair(10, C.COLOR_BLACK, C.COLOR_MAGENTA)
+            self.pc[6], self.pc[7], self.pc[8], self.pc[9] = (C.color_pair(7), C.color_pair(8),
+                                                              C.color_pair(9), C.color_pair(10))
+
+    # ---------- outils de dessin ----------
+    def put(self, y, x, text, attr=0):
+        rows, cols = self.scr.getmaxyx()
+        if y < 0 or y >= rows or x >= cols:
+            return
+        if x < 0:
+            text, x = text[-x:], 0
+        text = text[:max(0, cols - x - (1 if y == rows - 1 else 0))]
+        if not text:
+            return
+        try:
+            self.scr.addstr(y, x, text, attr)
+        except self.C.error:
+            pass
+
+    def center(self, y, text, attr=0):
+        cols = self.scr.getmaxyx()[1]
+        self.put(y, max(0, (cols - len(text)) // 2), text, attr)
+
+    def title(self, y=1):
+        self.center(y, 'S I L L A G E', self.pc[6] | self.C.A_BOLD)
+        self.center(y + 1, '// motos de lumière NeonDeck', self.pc[7])
+
+    def max_grid(self):
+        rows, cols = self.scr.getmaxyx()
+        return max(16, min(60, (cols - 2) // 2)), max(8, min(30, rows - 4))
+
+    def wait_key(self):
+        self.scr.timeout(-1)
+        return self.scr.getch()
+
+    # ---------- écrans ----------
+    def choose(self, header, items, footer='Flèches + Entrée : choisir    Échap : retour'):
+        sel = 0
+        self.scr.timeout(-1)
+        while True:
+            self.scr.erase()
+            self.title()
+            rows = self.scr.getmaxyx()[0]
+            y = 4
+            for line in header:
+                self.center(y, line, self.pc[7])
+                y += 1
+            y += 1
+            for i, it in enumerate(items):
+                label = f'  {it}  '
+                self.center(y + i, label, self.pc[9] | self.C.A_BOLD if i == sel else 0)
+            self.center(rows - 1, footer, self.C.A_DIM)
+            self.scr.refresh()
+            k = self.scr.getch()
+            if k in (self.C.KEY_UP, ord('z'), ord('w')):
+                sel = (sel - 1) % len(items)
+            elif k in (self.C.KEY_DOWN, ord('s')):
+                sel = (sel + 1) % len(items)
+            elif k in (10, 13, self.C.KEY_ENTER, ord(' ')):
+                return sel
+            elif k in (27, ord('q')):
+                return None
+
+    def prompt(self, label, default=''):
+        text = default
+        self.scr.timeout(-1)
+        try:
+            self.C.curs_set(1)
+        except self.C.error:
+            pass
+        try:
+            while True:
+                self.scr.erase()
+                self.title()
+                self.center(5, label, self.pc[7])
+                self.center(7, f'> {text}_', self.C.A_BOLD)
+                self.center(self.scr.getmaxyx()[0] - 1, 'Entrée : valider    Échap : annuler', self.C.A_DIM)
+                self.scr.refresh()
+                k = self.scr.get_wch() if hasattr(self.scr, 'get_wch') else self.scr.getch()
+                if k in (27, '\x1b'):
+                    return None
+                if k in (10, 13, '\n', '\r', self.C.KEY_ENTER):
+                    return text.strip()
+                if k in (8, 127, '\x08', '\x7f', self.C.KEY_BACKSPACE):
+                    text = text[:-1]
+                elif isinstance(k, str) and k.isprintable() and len(text) < 40:
+                    text += k
+                elif isinstance(k, int) and 32 <= k < 127 and len(text) < 40:
+                    text += chr(k)
+        finally:
+            try:
+                self.C.curs_set(0)
+            except self.C.error:
+                pass
+
+    def message(self, lines, footer='Appuie sur une touche'):
+        self.scr.erase()
+        self.title()
+        for i, line in enumerate(lines):
+            self.center(4 + i, line)
+        self.center(self.scr.getmaxyx()[0] - 1, footer, self.C.A_DIM)
+        self.scr.refresh()
+        self.wait_key()
+
+    def help(self):
+        self.scr.erase()
+        self.title()
+        rows, cols = self.scr.getmaxyx()
+        x = max(0, (cols - max(len(line) for line in HELP)) // 2)
+        for i, line in enumerate(HELP):
+            self.put(4 + i, x, line)
+        self.center(rows - 1, 'Appuie sur une touche', self.C.A_DIM)
+        self.scr.refresh()
+        self.wait_key()
+
+    # ---------- menu ----------
+    def menu(self):
+        while True:
+            items = ['Solo contre des bots', 'Héberger une partie', 'Rejoindre une partie sur le Wi-Fi',
+                     'Rejoindre par adresse (Internet)', f'Pseudo : {self.name}', 'Comment jouer', 'Quitter']
+            k = self.choose([], items, 'Flèches + Entrée : choisir    Échap : quitter')
+            if k is None or k == 6:
+                return
+            if k == 0:
+                n = self.choose(['Combien de bots ?'], ['1 bot', '2 bots', '3 bots', '5 bots'])
+                if n is not None:
+                    self.solo([1, 2, 3, 5][n])
+            elif k == 1:
+                self.host_game()
+            elif k == 2:
+                self.join_lan()
+            elif k == 3:
+                addr = self.prompt('Adresse de la partie (ex. 82.64.12.34 ou 82.64.12.34:47800)',
+                                   self.cfg.get('derniere_adresse', ''))
+                if addr:
+                    self.cfg['derniere_adresse'] = addr
+                    save_config(self.cfg)
+                    self.join(addr)
+            elif k == 4:
+                n = self.prompt('Ton pseudo (12 caractères max)', self.name)
+                if n:
+                    self.name = clean_name(n)
+                    self.cfg['pseudo'] = self.name
+                    save_config(self.cfg)
+            elif k == 5:
+                self.help()
+
+    def solo(self, bots):
+        srv = Server('127.0.0.1', 0, bots=bots, announce=False, solo=True)
+        srv.start_thread()
+        try:
+            self.play(Conn('127.0.0.1', srv.port), host=True)
+        finally:
+            srv.stop()
+
+    def host_game(self):
+        try:
+            srv = Server('0.0.0.0', PORT, name=f'Partie de {self.name}')
+        except OSError:
+            self.message(['Impossible d\'héberger : le port 47800 est déjà utilisé.',
+                          'Une autre partie tourne peut-être déjà sur ce cyberdeck.'])
+            return
+        srv.start_thread()
+        ip = local_ip()
+        info = [f'Sur le Wi-Fi : les autres choisissent « Rejoindre une partie sur le Wi-Fi » ({ip})',
+                'Par Internet : ouvre le port 47800 (TCP) de ta box vers ' + ip]
+        try:
+            self.play(Conn('127.0.0.1', srv.port), host=True, info=info)
+        finally:
+            srv.stop()
+
+    def join_lan(self):
+        while True:
+            self.scr.erase()
+            self.title()
+            self.center(5, 'Recherche de parties sur le Wi-Fi...', self.pc[7])
+            self.scr.refresh()
+            games = scan_games()
+            if not games:
+                k = self.choose(['Aucune partie trouvée sur ce Wi-Fi.',
+                                 'Demande à un joueur de choisir « Héberger une partie ».'],
+                                ['Chercher encore', 'Retour'])
+                if k != 0:
+                    return
+                continue
+            items = [f"{i['nom'][:30]}  -  {i.get('joueurs', '?')}/{i.get('max', MAX_PLAYERS)} joueurs"
+                     f"  ({i.get('etat', '?')})  {ip}" for ip, port, i in games]
+            k = self.choose(['Parties trouvées :'], items + ['Chercher encore', 'Retour'])
+            if k is None or k == len(items) + 1:
+                return
+            if k < len(items):
+                ip, port, _ = games[k]
+                self.join(f'{ip}:{port}')
+                return
+
+    def join(self, addr):
+        try:
+            host, port = parse_address(addr)
+            self.scr.erase()
+            self.title()
+            self.center(5, f'Connexion à {host}:{port}...', self.pc[7])
+            self.scr.refresh()
+            conn = Conn(host, port)
+        except (OSError, ValueError) as e:
+            self.message([f'Impossible de rejoindre {addr}', str(e)[:70],
+                          'Vérifie l\'adresse, et que le port 47800 est ouvert chez celui qui héberge.'])
+            return
+        self.play(conn)
+
+    # ---------- la partie ----------
+    def play(self, conn, host=False, info=()):
+        v = View()
+        w, h = self.max_grid()
+        conn.send({'t': 'hello', 'v': VERSION, 'name': self.name, 'w': w, 'h': h, 'host': host})
+        self.scr.timeout(15)
+        self.scr.erase()
+        try:
+            while True:
+                for m in conn.poll():
+                    v.apply(m)
+                if v.error or conn.closed:
+                    self.message([v.error or 'Connexion perdue avec la partie.'])
+                    return
+                k = self.scr.getch()
+                if k == 27:
+                    return
+                if k == self.C.KEY_RESIZE:
+                    w, h = self.max_grid()
+                    conn.send({'t': 'size', 'w': w, 'h': h})
+                    v.full = True
+                d = {self.C.KEY_UP: 'U', self.C.KEY_DOWN: 'D', self.C.KEY_LEFT: 'L', self.C.KEY_RIGHT: 'R'}.get(k)
+                if d is None and 0 < k < 256:
+                    d = self.KEYS.get(chr(k).lower())
+                if d:
+                    conn.send({'t': 'dir', 'd': d})
+                if v.state == 'lobby' and v.host:
+                    if k in (10, 13, self.C.KEY_ENTER):
+                        conn.send({'t': 'start'})
+                    elif k in (ord('+'), ord('=')):
+                        conn.send({'t': 'bot', 'n': 1})
+                    elif k in (ord('-'), ord('_')):
+                        conn.send({'t': 'bot', 'n': -1})
+                if time.monotonic() - conn.last_send > 3:
+                    conn.send({'t': 'ping'})
+                self.draw(v, info)
+        finally:
+            conn.close()
+
+    def draw(self, v, info):
+        now = time.monotonic()
+        if v.note and now > v.note_until:
+            v.note, v.full = '', True
+        if v.state in ('lobby', 'connect'):
+            if v.full:
+                self.draw_lobby(v, info)
+                v.full = False
+            return
+        rows, cols = self.scr.getmaxyx()
+        ox = max(0, (cols - (2 * v.w + 2)) // 2)
+        if v.full:
+            self.scr.erase()
+            self.draw_border(v, ox)
+            for cell in v.grid:
+                self.draw_cell(v, ox, cell)
+            v.changed.clear()
+            v.full = False
+        for cell in v.changed:
+            self.draw_cell(v, ox, cell)
+        v.changed.clear()
+        self.draw_status(v)
+        cy = 2 + v.h // 2
+        if v.state == 'countdown':
+            n = int(math.ceil(v.count_end - now))
+            self.center(cy, f'  {max(n, 1)}  ', self.pc[9] | self.C.A_BOLD)
+            me = v.players.get(v.me)
+            if me and me['alive']:
+                self.center(cy + 2, ' Tu es la moto qui clignote ', self.pc[me['color']] | self.C.A_BOLD)
+                self.put(2 + me['y'], ox + 1 + 2 * me['x'], self.head,
+                         self.pc[me['color']] | self.C.A_BOLD | (self.C.A_REVERSE if int(now * 4) % 2 else 0))
+        elif v.state == 'play' and now < v.go_until:
+            self.center(cy, '  GO !  ', self.pc[9] | self.C.A_BOLD)
+        elif v.state == 'play' and v.go_until and now >= v.go_until:
+            v.go_until, v.full = 0, True
+        elif v.state == 'end' and v.banner:
+            self.center(cy, f'  {v.banner}  ', self.pc[9] | self.C.A_BOLD)
+        foot = v.note or 'Flèches / ZQSD : diriger      Échap : quitter'
+        self.put(3 + v.h, max(0, ox), foot.ljust(2 * v.w + 2)[:cols], self.pc[7] if v.note else self.C.A_DIM)
+        self.scr.refresh()
+
+    def draw_border(self, v, ox):
+        a = self.pc[6]
+        hz, vt, c1, c2, c3, c4 = ('─', '│', '┌', '┐', '└', '┘') if self.utf8 else ('-', '|', '+', '+', '+', '+')
+        self.put(1, ox, c1 + hz * (2 * v.w) + c2, a)
+        for y in range(v.h):
+            self.put(2 + y, ox, vt, a)
+            self.put(2 + y, ox + 1 + 2 * v.w, vt, a)
+        self.put(2 + v.h, ox, c3 + hz * (2 * v.w) + c4, a)
+
+    def draw_cell(self, v, ox, cell):
+        i = v.grid.get(cell)
+        if i is None:
+            return
+        x, y = cell
+        col = self.pc[v.colors.get(i, 0) % MAX_PLAYERS]
+        p = v.players.get(i)
+        text, attr = self.trail, col
+        if p and (p['x'], p['y']) == cell:
+            if p['alive']:
+                text, attr = self.head, col | self.C.A_BOLD
+            else:
+                text, attr = 'XX', self.pc[8] | self.C.A_BOLD
+        self.put(2 + y, ox + 1 + 2 * x, text, attr)
+
+    def draw_status(self, v):
+        cols = self.scr.getmaxyx()[1]
+        self.put(0, 0, ' ' * (cols - 1))
+        self.put(0, 0, f' SILLAGE  manche {v.round} ', self.pc[9] | self.C.A_BOLD)
+        x = 20
+        for p in sorted(v.players.values(), key=lambda q: -q['score']):
+            label = f" {p['name']}{'*' if p['id'] == v.me else ''} {p['score']} "
+            attr = self.pc[p['color'] % MAX_PLAYERS] | (self.C.A_BOLD if p['alive'] else self.C.A_DIM)
+            self.put(0, x, label, attr)
+            x += len(label)
+
+    def draw_lobby(self, v, info):
+        self.scr.erase()
+        self.title()
+        rows = self.scr.getmaxyx()[0]
+        lob = v.lobby
+        self.center(4, f"Salon : {lob.get('serveur', v.server)}", self.pc[7])
+        y = 6
+        for p in lob.get('players', []):
+            tag = '  (bot)' if p['bot'] else ('  (toi)' if p['id'] == v.me else '')
+            self.center(y, f"{self.head} {p['name']}{tag}".ljust(26), self.pc[p['color'] % MAX_PLAYERS] | self.C.A_BOLD)
+            y += 1
+        y += 1
+        if len(lob.get('players', [])) < 2:
+            self.center(y, 'En attente d\'un 2e joueur...', self.C.A_DIM)
+        elif lob.get('auto') is not None:
+            self.center(y, f"Départ dans {lob['auto']} s", self.pc[9] | self.C.A_BOLD)
+        y += 2
+        for line in info:
+            self.center(y, line, self.C.A_DIM)
+            y += 1
+        if v.note:
+            self.center(rows - 2, v.note, self.pc[7])
+        keys = 'Entrée : lancer   + / - : ajouter / retirer un bot   Échap : quitter' if v.host \
+            else 'Échap : quitter'
+        self.center(rows - 1, keys, self.C.A_DIM)
+        self.scr.refresh()
+
+
+# =================================================================== LANCEMENT
+def run_server(args):
+    port = int(args[args.index('--port') + 1]) if '--port' in args else PORT
+    bots = int(args[args.index('--bots') + 1]) if '--bots' in args else 0
+    name = args[args.index('--nom') + 1] if '--nom' in args else 'Serveur Sillage'
+
+    def log(text):
+        print(time.strftime('%H:%M:%S'), text, flush=True)
+    srv = Server('0.0.0.0', port, name=name, bots=bots, log=log)
+    log(f'Serveur Sillage « {srv.name} » sur le port {srv.port} (Ctrl+C pour arrêter)')
+    try:
+        srv.run()
+    except KeyboardInterrupt:
+        log('Arrêt du serveur.')
+
+
+def ui_main(scr, args):
+    import curses
+    ui = UI(scr, curses)
+    if '--solo' in args:
+        i = args.index('--solo')
+        n = int(args[i + 1]) if len(args) > i + 1 and args[i + 1].isdigit() else 3
+        ui.solo(min(max(n, 1), MAX_PLAYERS - 1))
+    elif '--heberger' in args:
+        ui.host_game()
+    elif '--rejoindre' in args and len(args) > args.index('--rejoindre') + 1:
+        ui.join(args[args.index('--rejoindre') + 1])
+    else:
+        ui.menu()
+
+
+def main():
+    args = sys.argv[1:]
+    if '--aide' in args or '-h' in args or '--help' in args:
+        print(__doc__)
+        return
+    if '--serveur' in args:
+        run_server(args)
+        return
+    locale.setlocale(locale.LC_ALL, '')
+    os.environ.setdefault('ESCDELAY', '25')
+    try:
+        import curses
+    except ImportError:
+        print("L'affichage de Sillage a besoin d'un terminal Linux (curses).")
+        print('Sur ce PC, tu peux quand même lancer un serveur :  sillage --serveur')
+        return
+    curses.wrapper(ui_main, args)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

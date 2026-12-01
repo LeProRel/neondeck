@@ -1,0 +1,13 @@
+# nom: Jeux
+# desc: Jeux libres du terminal (NetHack, ninvaders, bastet, moon-buggy, nsnake...) + Armagetron Advanced en 3D avec le bureau. Sillage est toujours inclus.
+# taille: ~25 Mo (+60 Mo avec le bureau)
+nethack-console
+ninvaders
+bastet
+moon-buggy
+nsnake
+nudoku
+greed
+freesweep
+bsdgames
+gui:armagetronad

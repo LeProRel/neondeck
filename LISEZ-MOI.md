@@ -149,6 +149,7 @@ resterait pas au moins 1 Go libre.
 | `radio` | RTL-SDR : rtl_fm, rtl_433, multimon-ng (+ Gqrx) | ~40 Mo (+400 Mo pour Gqrx) |
 | `dev` | Python (pip, venv), compilateur C, sqlite, ripgrep, shellcheck (+ Geany) | ~250 Mo |
 | `multimedia` | cmus (musique), mpv (vidéo, marche même sans bureau) (+ RetroArch et 5 émulateurs) | ~200 Mo (+150 Mo) |
+| `jeux` | NetHack, ninvaders, bastet, moon-buggy, nsnake, nudoku, greed, freesweep, bsdgames (+ Armagetron Advanced en 3D) | ~25 Mo (+60 Mo) |
 | `navigateur` | Chromium (lent avec 1 Go de RAM, mais ça dépanne) | ~350 Mo |
 
 Les parties graphiques (entre parenthèses) s'ajoutent toutes seules quand le module `bureau` est installé.
@@ -159,6 +160,30 @@ Avec tous les modules, il reste environ 7 Go libres sur ta carte de 16 Go.
 > il faut une clé Wi-Fi USB compatible.
 
 > 🎮 **Rétro** : RetroArch est livré sans jeux. Mets **tes propres** sauvegardes de jeux dans `~/roms`.
+
+### Sillage : le jeu en réseau de NeonDeck
+
+Des motos de lumière laissent un mur derrière elles. Si tu touches un mur, un sillage (même le tien) ou une autre moto, tu es éliminé.
+Le dernier en piste gagne la manche, et le premier à 5 manches gagne la partie. De 2 à 6 joueurs, avec des bots si besoin.
+Sillage est **toujours installé** : tape `sillage`, ou choisis-le dans le menu `deck` (et avec **Alt+d** sur le bureau).
+
+| Touches | |
+|---|---|
+| flèches, **Z Q S D** (AZERTY) ou **W A S D** | diriger |
+| Échap | quitter |
+| Entrée / `+` / `-` | dans le salon de celui qui héberge : lancer la partie / ajouter un bot / retirer un bot |
+
+- **Seul** : « Solo contre des bots ».
+- **Sur le même Wi-Fi** : un joueur choisit « Héberger une partie », les autres « Rejoindre une partie sur le Wi-Fi ».
+  La partie apparaît toute seule dans la liste.
+- **Par Internet** : celui qui héberge doit ouvrir le **port 47800 (TCP)** de sa box vers son cyberdeck. Cherche
+  « redirection de port » ou « NAT/PAT » dans l'interface de ta box, et mets l'adresse IP affichée dans le salon.
+  Les autres choisissent « Rejoindre par adresse » et tapent l'**adresse IP publique** de celui qui héberge.
+  Cette adresse est visible dans l'interface de sa box. Pense à refermer le port quand tu ne joues plus.
+- **Serveur toujours allumé** (PC, NAS…) : `sillage --serveur` (options `--port`, `--bots`, `--nom`).
+  Le serveur n'a besoin que de Python 3 : il marche aussi sous Windows avec `python sillage --serveur`.
+
+Tous les joueurs doivent avoir la même version : si Sillage dit « version différente », faites tous `deck update`.
 
 ---
 
@@ -239,6 +264,7 @@ neondeck/               ce qui va sur la carte puis dans /opt/neondeck
   bin/deck-battery      lecture de la jauge de batterie
   bin/deck-status       barre d'état du terminal
   bin/deck-banner       écran d'accueil
+  bin/sillage           le jeu de motos de lumière en réseau (Python, sans dépendance)
   lib/common.sh         fonctions partagées
   modules/*.list        contenu de chaque module
   config/               thème néon : console, tmux, i3, terminal, lanceur, fond d'écran

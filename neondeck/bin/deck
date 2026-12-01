@@ -6,7 +6,7 @@ ND_DIR=/opt/neondeck
 . "$ND_DIR/lib/common.sh"
 ORIG_ARGS=("$@")
 ND_USER="$(nd_user)"
-MODULES=(bureau reseau electronique radio dev multimedia navigateur)
+MODULES=(bureau reseau electronique radio dev multimedia jeux navigateur)
 
 need_root() { [ "$(id -u)" -eq 0 ] || exec sudo "$ND_DIR/bin/deck" "${ORIG_ARGS[@]}"; }
 version() { cat "$ND_DIR/VERSION" 2>/dev/null || echo "?"; }
@@ -29,6 +29,7 @@ ${C_MAG}${C_B}deck${C_0} - centre de contrôle NeonDeck OS $(version)
   ${C_CYA}deck update${C_0}                  cherche et installe les mises à jour (NeonDeck + système)
   ${C_CYA}deck update --check${C_0}          regarde seulement s'il y a une nouvelle version de NeonDeck
   ${C_CYA}deck note [nom]${C_0}              ouvre une note dans ~/notes
+  ${C_CYA}sillage${C_0}                      le jeu de motos de lumière en réseau
   ${C_CYA}deck autologin on|off${C_0}        connexion automatique au démarrage
   ${C_CYA}deck log${C_0}                     journal de l'installation
 EOF
@@ -99,6 +100,10 @@ hook_post() {
       add_user_groups "$ND_USER" audio video render
       ok "Musique :  cmus     Vidéo (même sans bureau) :  mpv fichier.mp4"
       mod_installed bureau && ok "Jeux rétro :  retroarch  (mets tes propres jeux dans ~/roms)" ;;
+    jeux)
+      ok "Jeux du terminal :  nethack, ninvaders, bastet, moon-buggy, nsnake, nudoku, greed, freesweep"
+      ok "Sillage (en réseau) :  sillage     -   la liste des jeux bsdgames :  ls /usr/games"
+      mod_installed bureau && ok "Armagetron Advanced (bureau) :  Alt+d puis « armagetron »" ;;
   esac
 }
 
@@ -660,6 +665,7 @@ menu() {
     c=$(whiptail --title " NEONDECK // MENU " --backtitle "NeonDeck OS $(version)  |  SD $(disk_used_pct /)%  |  BAT $(cat "$ND_RUN/battery" 2>/dev/null || echo '?')" \
       --menu "Que veux-tu faire ?" "$WT_H" "$WT_W" "$WT_L" \
       gui "Lancer le bureau graphique" \
+      sillage "Jouer à Sillage (motos de lumière en réseau)" \
       modules "Ajouter / retirer des modules" \
       wifi "Wi-Fi et réseau" \
       espace "Espace disque (carte SD)" \
@@ -674,6 +680,7 @@ menu() {
       3>&1 1>&2 2>&3) || { clear; return 0; }
     case "$c" in
       gui)      clear; gui; return ;;
+      sillage)  "$ND_DIR/bin/sillage" ;;
       modules)  menu_modules ;;
       wifi)     nmtui ;;
       espace)   show_text space_report ;;

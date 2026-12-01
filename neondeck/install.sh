@@ -159,6 +159,18 @@ if [ ! -f /etc/issue.avant-neondeck ]; then cp /etc/issue /etc/issue.avant-neond
   printf '\\e{lightcyan}  // CYBERDECK OS  -  \\n  -  IP \\4\\e{reset}\n\n'
 } > /etc/issue
 
+# Sillage dans le lanceur d'applications du bureau (Alt+d)
+mkdir -p /usr/local/share/applications
+cat > /usr/local/share/applications/sillage.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Sillage
+Comment=Motos de lumière en réseau (NeonDeck)
+Exec=sillage
+Terminal=true
+Categories=Game;
+EOF
+
 # ---------- 6. Services ----------
 say "Installation des services NeonDeck"
 cp "$DEST"/systemd/*.service "$DEST"/systemd/*.timer /etc/systemd/system/
