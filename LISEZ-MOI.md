@@ -250,13 +250,21 @@ Puis redémarre : `sudo reboot`. Les fichiers d'origine sont sauvegardés sous `
 
 ---
 
-## 9. Contenu du projet
+## 9. Le boîtier imprimé en 3D
+
+Un boîtier à clapet (écran 5" dans le couvercle, clavier Rii Mini i8 rangé sur la base) est fourni dans
+[`boitier/`](boitier/LISEZ-MOI-BOITIER.md) : 5 fichiers STL prêts à imprimer, et le modèle OpenSCAD réglable.
+
+---
+
+## 10. Contenu du projet
 
 ```
 PREPARER-CARTE.bat      à double-cliquer après le flash (lance preparer-carte.ps1)
 preparer-carte.ps1      copie NeonDeck sur la carte et programme l'installation
 LISEZ-MOI.md            ce guide
 outils/make-wallpaper.py   génère le fond d'écran néon
+boitier/                le boîtier imprimé en 3D (OpenSCAD + STL + aperçus)
 neondeck/               ce qui va sur la carte puis dans /opt/neondeck
   install.sh            installation de la base (sur le Pi)
   bin/deck              le menu et toutes les commandes deck
