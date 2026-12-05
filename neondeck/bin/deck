@@ -420,6 +420,7 @@ EOF
       ok "Police de console : $s"; return ;;
     *) screen_help; return ;;
   esac
+  xorg_accel_apply   # le réglage du serveur X dépend du type d'écran (voir lib/common.sh)
   warn "Redémarre pour appliquer :  sudo reboot"
 }
 

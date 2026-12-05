@@ -144,6 +144,9 @@ if [ "$(readlink -f /etc/localtime)" != /usr/share/zoneinfo/Europe/Paris ]; then
 fi
 timedatectl set-ntp true 2>/dev/null || true   # remise à l'heure par Internet (le Pi 3 n'a pas d'horloge à pile)
 
+# Bureau : pas d'accélération glamor sur Pi 0 à 3 (sinon le texte de la barre du haut n'est pas dessiné)
+xorg_accel_apply
+
 # Police de la console : Terminus, lisible sur petit écran
 if [ -f /etc/default/console-setup ]; then
   sed -i -e 's/^FONTFACE=.*/FONTFACE="Terminus"/' -e 's/^FONTSIZE=.*/FONTSIZE="8x16"/' \

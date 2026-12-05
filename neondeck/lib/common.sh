@@ -126,6 +126,35 @@ apt_install_available() { # n'installe que les paquets qui existent (ignore les 
   apt_install "${ok_pkgs[@]}"
 }
 
+# ---------- bureau : accélération graphique du serveur X ----------
+# Sur les Pi 0 à 3 (puce graphique VC4), l'accélération « glamor » du serveur X dessine mal le texte :
+# la barre du bureau gardait la place des infos mais sans aucune lettre. Raspberry Pi OS la coupe lui
+# aussi sur ces modèles. « msdri3 » = sans glamor, mais en gardant la 3D pour les jeux (sur un serveur X
+# qui ne connaît pas ce mode, glamor est simplement coupé). Pas sur Pi 4/5, ni avec un petit écran SPI
+# (qui a son propre réglage dans 99-neondeck-spi.conf).
+XORG_NOGLAMOR="${XORG_NOGLAMOR:-/etc/X11/xorg.conf.d/20-neondeck-noglamor.conf}"
+xorg_accel_apply() {
+  local model
+  model="${ND_MODEL:-$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)}"
+  case "$model" in
+    "Raspberry Pi 4"*|"Raspberry Pi 5"*|*"Pi 400"*|*"Pi 500"*|*"Compute Module 4"*|*"Compute Module 5"*|"")
+      rm -f "$XORG_NOGLAMOR"; return 0 ;;
+  esac
+  case "$(conf_get SCREEN hdmi)" in spi*) rm -f "$XORG_NOGLAMOR"; return 0 ;; esac
+  # Raspberry Pi OS (version bureau) pose déjà le même réglage : inutile de le doubler
+  [ -e /usr/share/X11/xorg.conf.d/20-noglamor.conf ] && { rm -f "$XORG_NOGLAMOR"; return 0; }
+  mkdir -p "$(dirname "$XORG_NOGLAMOR")"
+  cat > "$XORG_NOGLAMOR" <<'EOF'
+# NeonDeck OS : pas d'accélération glamor sur Pi 0 à 3 (texte mal dessiné). Géré par NeonDeck.
+Section "Device"
+  Identifier "NeonDeck kms"
+  Driver "modesetting"
+  Option "AccelMethod" "msdri3"
+  Option "UseGammaLUT" "off"
+EndSection
+EOF
+}
+
 # ---------- menus whiptail (deck, deck-apps) ----------
 export NEWT_COLORS='
 root=white,black
