@@ -1,19 +1,28 @@
-"""Fond d'écran de Noël de NeonDeck OS : nuit étoilée, collines enneigées, sapins, neige
-et « JOYEUX NOËL » en pixels néon. PNG écrit sans bibliothèque externe.
+"""Fond d'écran de Noël de NeonDeck OS : nuit étoilée, collines enneigées, sapins avec guirlandes,
+neige et « JOYEUX NOËL » en pixels néon. PNG écrit sans bibliothèque externe.
 
-Utilisation :  python make-wallpaper-noel.py sortie.png [largeur] [hauteur]
+Utilisation :  python make-wallpaper-noel.py sortie.png [largeur] [hauteur] [--anime]
+  --anime : socle du fond animé (sans flocons, ampoules éteintes) + sortie.json, qui donne à
+            deck-fond-anime la position des ampoules, de l'étoile du grand sapin et du sol.
 """
+import json
 import math
 import random
 import struct
 import sys
 import zlib
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else 'wallpaper-noel.png'
-W = int(sys.argv[2]) if len(sys.argv) > 2 else 1280
-H = int(sys.argv[3]) if len(sys.argv) > 3 else 720
+ANIME = '--anime' in sys.argv
+ARGS = [a for a in sys.argv[1:] if a != '--anime']
+OUT = ARGS[0] if len(ARGS) > 0 else 'wallpaper-noel.png'
+W = int(ARGS[1]) if len(ARGS) > 1 else 1280
+H = int(ARGS[2]) if len(ARGS) > 2 else 720
 px = bytearray(W * H * 3)
 random.seed(12)
+COULEURS = [(255, 43, 214), (0, 229, 255), (255, 211, 25), (255, 64, 64)]   # magenta, cyan, jaune, rouge
+NUIT = (10, 12, 20)
+ampoules = []          # pour le fond animé : [x, y, rayon, couleur, numéro du sapin, rang, nombre]
+etoile_sapin = None
 
 
 def put(x, y, c, a=1.0):
@@ -66,23 +75,28 @@ for couche, (haut, ampl, c1, c2) in enumerate([(0.66, 0.03, (150, 165, 215), (11
         for y in range(y0, H):
             put(x, y, mix(c1, c2, (y - y0) / (H * 0.35)))
 
-# Sapins (le plus grand au centre, avec guirlande néon et étoile)
+# Sapins (le plus grand au centre, avec étoile) : tous ont une guirlande en spirale
 sapins = [(0.08, 0.80, 0.16), (0.19, 0.74, 0.11), (0.30, 0.81, 0.14), (0.70, 0.80, 0.15),
           (0.80, 0.73, 0.10), (0.92, 0.82, 0.17), (0.50, 0.86, 0.38)]
-for fx, fy, fh in sapins:
+for num, (fx, fy, fh) in enumerate(sapins):
     cx, base, h = W * fx, H * fy, H * fh
     for y in range(int(base), int(base + h * 0.08)):    # tronc
         for x in range(int(cx - h * 0.04), int(cx + h * 0.04)):
             put(x, y, (80, 45, 25))
     for i, (t0, t1, l) in enumerate([(0.0, 0.42, 0.20), (0.22, 0.70, 0.30), (0.45, 1.0, 0.40)]):
         triangle(cx, base - h + h * t0, base - h + h * t1, h * l, (18, 110, 60), neige=0.28)
-    if fh > 0.3:                                        # grand sapin décoré
-        for k in range(46):
-            t = k / 45
-            y = base - h * 0.85 + t * h * 0.8
-            x = cx + math.sin(t * 22) * h * 0.34 * t
-            disque(x, y, 3.2, [(255, 43, 214), (0, 229, 255), (255, 211, 25)][k % 3])
+    grand = fh > 0.3
+    n, tours, rayon = (46, 22, 3.2 * H / 720) if grand else (max(10, round(46 * fh / 0.38 * 1.3)), 15, 2.3 * H / 720)
+    for k in range(n):                                  # guirlande : allumée, ou éteinte pour le socle animé
+        t = k / (n - 1)
+        y = base - h * 0.85 + t * h * 0.8
+        x = cx + math.sin(t * tours) * h * 0.34 * t
+        c = COULEURS[k % len(COULEURS)]
+        disque(x, y, rayon, mix(c, NUIT, 0.72) if ANIME else c)
+        ampoules.append([round(x, 1), round(y, 1), round(rayon, 2), list(c), num, k, n])
+    if grand:                                           # étoile en haut du grand sapin
         etoile_y = base - h - 6
+        etoile_sapin = [round(cx, 1), round(etoile_y, 1)]
         for a in range(5):
             ang = -math.pi / 2 + a * 2 * math.pi / 5
             for r in range(0, 16):
@@ -114,9 +128,21 @@ for halo, coul, a in [(p * 0.9, (255, 43, 214), 0.25), (0, (255, 120, 230), 1.0)
                         for x in range(int(bx - halo), int(bx + p + halo)):
                             put(x, y, coul, a)
 
-# Neige qui tombe
-for _ in range(W * H // 900):
-    disque(random.uniform(0, W), random.uniform(0, H), random.choice([0.8, 1.2, 1.6, 2.2]), (255, 255, 255), random.uniform(0.5, 0.95))
+# Neige qui tombe (dans le socle animé, ce sont les vrais flocons qui tombent)
+if not ANIME:
+    for _ in range(W * H // 900):
+        disque(random.uniform(0, W), random.uniform(0, H), random.choice([0.8, 1.2, 1.6, 2.2]), (255, 255, 255), random.uniform(0.5, 0.95))
+else:
+    geo = {
+        'taille': [W, H],
+        'ampoules': ampoules,
+        'etoile_sapin': etoile_sapin,
+        'sol': [round(sol(x, 0, 0.66, 0.03), 1) for x in range(0, W + 8, 8)],   # haut des collines, tous les 8 px
+        'sol_pas': 8,
+    }
+    with open(OUT.rsplit('.', 1)[0] + '.json', 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(geo, f, separators=(',', ':'))
+        f.write('\n')
 
 lignes = b''.join(b'\x00' + bytes(px[y * W * 3:(y + 1) * W * 3]) for y in range(H))
 

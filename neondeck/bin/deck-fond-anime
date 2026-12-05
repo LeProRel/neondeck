@@ -1,0 +1,597 @@
+#!/usr/bin/env python3
+"""deck-fond-anime - le fond d'écran de Noël animé de NeonDeck OS (lancé par deck-fond avec le bureau).
+
+Neige qui tombe vraiment, guirlandes qui s'allument (des « programmes » qui changent toutes les 15 s),
+étoile du grand sapin qui scintille, et une étoile filante de temps en temps.
+
+Comment ça marche : feh pose wallpaper-noel-anime.png (ampoules éteintes, sans flocons) comme fond de
+l'écran, puis ce programme dessine par-dessus, directement sur le fond (la fenêtre racine du serveur X),
+avec la bibliothèque libX11 du système (via ctypes : rien à installer). À chaque image, seuls les petits
+morceaux qui bougent sont effacés puis redessinés : c'est léger, même sans accélération graphique.
+
+- Pause automatique quand une fenêtre couvre le fond (rien ne se voit, inutile de calculer).
+- Fond fixe (wallpaper-noel.png) en mode éco (deck power eco), ou avec FOND_ANIME=non dans
+  /etc/neondeck.conf (commande : deck fond fixe). Retour de l'animation dès que ce n'est plus le cas.
+- Arrêt tout seul à la fin de la saison de Noël (fond normal).
+Journal : $XDG_RUNTIME_DIR/neondeck-fond-anime.log
+"""
+import ctypes
+import ctypes.util
+import json
+import math
+import os
+import random
+import signal
+import struct
+import subprocess
+import sys
+import time
+import traceback
+
+ND_DIR = os.environ.get('ND_DIR', '/opt/neondeck')
+CONFIG = os.path.join(ND_DIR, 'config')
+FOND_NORMAL = os.path.join(CONFIG, 'wallpaper.png')
+FOND_FIXE = os.path.join(CONFIG, 'wallpaper-noel.png')
+FOND_ANIME = os.path.join(CONFIG, 'wallpaper-noel-anime.png')
+GEOMETRIE = os.path.join(CONFIG, 'wallpaper-noel-anime.json')
+CONF = '/etc/neondeck.conf'
+
+IPS = 15                      # images par seconde
+DUREE_PROGRAMME = 15.0        # secondes par programme de guirlande
+DENSITE_NEIGE = 8500          # un flocon pour tant de pixels d'écran (neige « moyenne »)
+ETOILE_FILANTE = (6.0, 20.0)  # secondes entre deux étoiles filantes (au hasard)
+
+BLANC = (255, 255, 255)
+NUIT = (10, 12, 20)
+VERT_SAPIN = (14, 84, 48)
+CIEL = (40, 30, 90)
+
+# Neige : 3 couches, du plus lointain au plus proche :
+# (part des flocons, taille et vitesse pour un écran de 1080 px de haut, couleur,
+#  où ils se posent entre le haut des collines (0) et le bas de l'écran (1), balancement)
+COUCHES = [
+    (0.45, 2.0, 26.0, (185, 195, 230), (0.00, 0.35), 6.0),
+    (0.35, 3.5, 46.0, (222, 230, 252), (0.20, 0.70), 10.0),
+    (0.20, 5.5, 78.0, (255, 255, 255), (0.50, 1.00), 16.0),
+]
+
+
+def mix(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+# ======================= GUIRLANDES =======================
+# Niveau d'une ampoule : 0 éteinte, 1 faible, 2 moyenne, 3 allumée (avec halo), 4 éclat (halo + cœur blanc).
+
+def prog_chenillard(b, t):        # les lumières courent le long de la guirlande
+    d = (b.rang - t * 9.0) % 6.0
+    return 4 if d < 1 else 3 if d < 2 else 1
+
+
+def prog_scintillement(b, t):     # chaque ampoule à son rythme
+    s = math.sin(t * b.vitesse + b.phase)
+    return 0 if s < -0.6 else 1 if s < -0.1 else 2 if s < 0.3 else 3 if s < 0.75 else 4
+
+
+def prog_couleurs(b, t):          # une couleur après l'autre
+    c = int(t * 1.4) % 4
+    return 4 if b.ci == c else 2 if b.ci == (c - 1) % 4 else 0
+
+
+def prog_alternance(b, t):        # une ampoule sur deux
+    return 4 if (b.rang + int(t * 2.5)) % 2 else 1
+
+
+def prog_remplissage(b, t):       # le sapin se remplit de lumière du bas vers le haut, puis éclats
+    cycle = t % 5.0
+    if cycle < 3.5:
+        return 3 if 1.0 - b.t <= cycle / 3.2 else 0
+    if cycle < 4.3:
+        return 4 if int(cycle * 8) % 2 else 2
+    return 0
+
+
+def prog_vague(b, t):             # des vagues de lumière qui descendent
+    s = math.sin(t * 3.0 - b.t * 7.0)
+    return 4 if s > 0.7 else 3 if s > 0.2 else 1 if s > -0.4 else 0
+
+
+PROGRAMMES = [prog_chenillard, prog_scintillement, prog_couleurs, prog_alternance, prog_remplissage, prog_vague]
+
+
+class Ampoule:
+    __slots__ = ('x', 'y', 'r', 'ci', 'rang', 't', 'phase', 'vitesse', 'dessins')
+
+    def __init__(self, x, y, r, ci, rang, n, hasard, dessins):
+        self.x, self.y, self.r, self.ci, self.rang = x, y, r, ci, rang
+        self.t = rang / max(1, n - 1)                 # 0 en haut de la guirlande, 1 en bas
+        self.phase = hasard.uniform(0, 6.3)
+        self.vitesse = hasard.uniform(1.5, 4.0)
+        self.dessins = dessins                        # niveau -> [(couche, rayon, couleur)]
+
+
+def dessins_ampoule(c):
+    """Niveau -> cercles à dessiner, le plus grand d'abord : (couche, rayon relatif, couleur).
+    Couches : 0 halo extérieur, 1 halo intérieur, 2 ampoule, 3 cœur blanc (un dégradé qui fait « lueur »)."""
+    socle = mix(c, NUIT, 0.72)
+    return {
+        0: [],
+        1: [(2, 1.0, mix(socle, c, 0.45))],
+        2: [(2, 1.0, mix(socle, c, 0.8))],
+        3: [(1, 1.7, mix(VERT_SAPIN, c, 0.45)), (2, 1.0, c)],
+        4: [(0, 2.6, mix(VERT_SAPIN, c, 0.28)), (1, 1.7, mix(VERT_SAPIN, c, 0.62)),
+            (2, 1.05, mix(c, BLANC, 0.35)), (3, 0.4, BLANC)],
+    }
+
+
+class Flocon:
+    __slots__ = ('x', 'y', 'couche', 'phase', 'freq', 'sol')
+
+
+# ======================= LA SCÈNE =======================
+class Scene:
+    """Calcule chaque image : ce qu'il faut effacer (rectangles de l'image précédente) et ce qu'il
+    faut dessiner. Ne dépend pas de X : l'aperçu sur PC (outils/apercu-fond-anime.py) s'en sert aussi."""
+
+    def __init__(self, geo, W, H, hasard=None, duree_programme=DUREE_PROGRAMME,
+                 premiere_filante=None, intervalle_filante=ETOILE_FILANTE):
+        self.W, self.H = W, H
+        self.rnd = hasard or random.Random()
+        self.duree_programme = duree_programme
+        self.intervalle_filante = intervalle_filante
+        iw, ih = geo['taille']
+        s = max(W / iw, H / ih)                        # même cadrage que « feh --bg-fill »
+        ox, oy = (W - iw * s) / 2, (H - ih * s) / 2
+        self.s, self.ox, self.oy, self.k = s, ox, oy, H / 1080.0
+
+        couleurs = []
+        self.ampoules = []
+        for x, y, r, c, _num, rang, n in geo['ampoules']:
+            c = tuple(c)
+            if c not in couleurs:
+                couleurs.append(c)
+            self.ampoules.append(Ampoule(ox + x * s, oy + y * s, max(1.5, r * s), couleurs.index(c), rang, n,
+                                         self.rnd, None))
+        dessins = [dessins_ampoule(c) for c in couleurs]
+        for b in self.ampoules:
+            b.dessins = dessins[b.ci]
+
+        ex, ey = geo['etoile_sapin']
+        self.etoile = (ox + ex * s, oy + ey * s)
+        self.eclat_debut, self.prochain_eclat = -10.0, 1.0
+
+        self.sol_img, self.sol_pas = geo['sol'], geo['sol_pas']
+        self.tailles = [max(1, int(round(c[1] * self.k))) for c in COUCHES]
+        parts = [c[0] for c in COUCHES]
+        self.flocons = []
+        for _ in range(max(20, int(W * H / DENSITE_NEIGE))):
+            f = Flocon()
+            f.couche = self.rnd.choices(range(len(COUCHES)), parts)[0]
+            self.placer(f, premier=True)
+            self.flocons.append(f)
+
+        self.programmes = PROGRAMMES[:]
+        self.rnd.shuffle(self.programmes)
+        self.filante = None
+        self.prochaine_filante = premiere_filante if premiere_filante is not None else \
+            self.rnd.uniform(*self.intervalle_filante)
+        self.precedent = []                            # rectangles dessinés à l'image précédente
+
+    # ---------- utilitaires ----------
+    def sol(self, x):
+        """Haut des collines (en pixels d'écran) à l'abscisse x."""
+        xi = (x - self.ox) / self.s / self.sol_pas
+        i = min(max(int(xi), 0), len(self.sol_img) - 2)
+        f = min(max(xi - i, 0.0), 1.0)
+        return self.oy + (self.sol_img[i] * (1 - f) + self.sol_img[i + 1] * f) * self.s
+
+    def placer(self, f, premier=False):
+        _, _, _, _, (u0, u1), _ = COUCHES[f.couche]
+        f.x = self.rnd.uniform(0, self.W)
+        haut = self.sol(f.x)
+        f.sol = haut + self.rnd.uniform(u0, u1) * (self.H - haut)
+        f.y = self.rnd.uniform(-0.05 * self.H, f.sol) if premier else -self.rnd.uniform(5, 40)
+        f.phase = self.rnd.uniform(0, 6.3)
+        f.freq = self.rnd.uniform(0.6, 1.6)
+
+    def oublier(self):
+        """L'écran a été repeint (fond reposé, fenêtre fermée) : rien à effacer de l'image précédente."""
+        self.precedent = []
+
+    def guirlandes(self, niveau, ops):
+        """Dessine toutes les ampoules (niveau(ampoule) -> 0 à 4) : les halos d'abord, puis les ampoules,
+        puis les cœurs blancs."""
+        groupes = ({}, {}, {}, {})
+        boites = self.precedent
+        for b in self.ampoules:
+            dessins = b.dessins[niveau(b)]
+            if not dessins:
+                continue
+            for couche, fr, coul in dessins:
+                r = b.r * fr
+                d = max(1, int(round(2 * r)))
+                groupes[couche].setdefault(coul, []).append((int(round(b.x - r)), int(round(b.y - r)), d, d))
+            r = b.r * dessins[0][1] + 1
+            boites.append((int(b.x - r), int(b.y - r), int(2 * r) + 2, int(2 * r) + 2))
+        for g in groupes:
+            for coul, arcs in g.items():
+                ops.append(('arcs', coul, arcs))
+
+    def pose(self):
+        """Image de pause : guirlandes allumées, sans neige (comme le fond fixe)."""
+        effacer, self.precedent = self.precedent, []
+        ops = []
+        self.guirlandes(lambda b: 3, ops)
+        return effacer, ops
+
+    # ---------- une image ----------
+    def image(self, t, dt):
+        """Avance de dt secondes. Renvoie (rectangles à effacer, liste d'ordres de dessin)."""
+        effacer, self.precedent = self.precedent, []
+        boites = self.precedent
+        ops = []
+        k = self.k
+
+        # Guirlandes : le programme en cours change toutes les 15 secondes
+        prog = self.programmes[int(t // self.duree_programme) % len(self.programmes)]
+        tp = t % self.duree_programme
+        self.guirlandes(lambda b: prog(b, tp), ops)
+
+        # Étoile du grand sapin : un éclat toutes les 2 à 3,5 secondes
+        if t >= self.prochain_eclat:
+            self.eclat_debut, self.prochain_eclat = t, t + self.rnd.uniform(2.0, 3.5)
+        p = (t - self.eclat_debut) / 0.8
+        if 0 <= p < 1:
+            ex, ey = self.etoile
+            L = 30 * self.s * math.sin(math.pi * p)
+            l = L * 0.45
+            ops.append(('segs', (255, 248, 200), max(1, int(round(2 * k))),
+                        [(int(ex), int(ey - L), int(ex), int(ey + L)), (int(ex - L), int(ey), int(ex + L), int(ey))]))
+            ops.append(('segs', (255, 240, 170), 1,
+                        [(int(ex - l), int(ey - l), int(ex + l), int(ey + l)), (int(ex - l), int(ey + l), int(ex + l), int(ey - l))]))
+            m = int(L) + 4
+            boites.append((int(ex) - m, int(ey) - m, 2 * m + 1, 2 * m + 1))
+
+        # Étoile filante de temps en temps
+        if self.filante is None and t >= self.prochaine_filante:
+            self.filante = self.nouvelle_filante(t)
+        if self.filante is not None:
+            self.dessiner_filante(t, ops, boites)
+
+        # Neige
+        vent = (14 * math.sin(t * 0.07) + 7 * math.sin(t * 0.23)) * k
+        par_couche = [[] for _ in COUCHES]
+        W = self.W
+        for f in self.flocons:
+            c = COUCHES[f.couche]
+            f.y += c[2] * k * dt
+            f.x += (vent + math.sin(t * f.freq + f.phase) * c[5] * k) * dt
+            if f.y > f.sol:
+                self.placer(f)
+            if f.x < -6:
+                f.x += W + 12
+            elif f.x > W + 6:
+                f.x -= W + 12
+            n = self.tailles[f.couche]
+            rect = (int(f.x) - n // 2, int(f.y) - n // 2, n, n)
+            par_couche[f.couche].append(rect)
+            boites.append(rect)
+        for i, rects in enumerate(par_couche):
+            if rects:
+                ops.append(('arcs' if self.tailles[i] >= 3 else 'rects', COUCHES[i][3], rects))
+        return effacer, ops
+
+    def nouvelle_filante(self, t):
+        W, H = self.W, self.H
+        sens = self.rnd.choice((-1, 1))
+        x0 = W * (self.rnd.uniform(0.10, 0.55) if sens > 0 else self.rnd.uniform(0.45, 0.90))
+        y0 = H * self.rnd.uniform(0.04, 0.26)
+        a = math.radians(self.rnd.uniform(15, 32))
+        v = W * self.rnd.uniform(0.55, 0.8)
+        return {'debut': t, 'x0': x0, 'y0': y0, 'vx': sens * math.cos(a) * v, 'vy': math.sin(a) * v,
+                'duree': self.rnd.uniform(0.7, 1.1), 'points': []}
+
+    def dessiner_filante(self, t, ops, boites):
+        e = self.filante
+        age = t - e['debut']
+        pts = e['points']
+        if age <= e['duree']:
+            pts.append((e['x0'] + e['vx'] * age, e['y0'] + e['vy'] * age))
+            if len(pts) > 6:
+                pts.pop(0)
+        elif pts:
+            pts.pop(0)                                 # la traînée s'éteint
+        if len(pts) < 2:
+            if age > e['duree']:
+                self.filante = None
+                self.prochaine_filante = t + self.rnd.uniform(*self.intervalle_filante)
+            return
+        k = self.k
+        n = len(pts) - 1
+        for i in range(n):
+            (x1, y1), (x2, y2) = pts[i], pts[i + 1]
+            force = (i + 1) / n                        # 1 = tête
+            w = max(1, int(round((1 + 2 * force) * k)))
+            ops.append(('segs', mix(CIEL, BLANC, 0.25 + 0.75 * force), w, [(int(x1), int(y1), int(x2), int(y2))]))
+            boites.append((int(min(x1, x2)) - w - 1, int(min(y1, y2)) - w - 1,
+                           int(abs(x2 - x1)) + 2 * w + 3, int(abs(y2 - y1)) + 2 * w + 3))
+        hx, hy = pts[-1]                               # la tête, avec une petite lueur
+        r = max(2, int(round(3.5 * k)))
+        ops.append(('arcs', mix(CIEL, BLANC, 0.5), [(int(hx) - 2 * r, int(hy) - 2 * r, 4 * r, 4 * r)]))
+        ops.append(('arcs', BLANC, [(int(hx) - r, int(hy) - r, 2 * r, 2 * r)]))
+        boites.append((int(hx) - 2 * r - 1, int(hy) - 2 * r - 1, 4 * r + 3, 4 * r + 3))
+
+
+# ======================= LE SERVEUR X (libX11 via ctypes) =======================
+class XColor(ctypes.Structure):
+    _fields_ = [('pixel', ctypes.c_ulong), ('red', ctypes.c_ushort), ('green', ctypes.c_ushort),
+                ('blue', ctypes.c_ushort), ('flags', ctypes.c_char), ('pad', ctypes.c_char)]
+
+
+class XWindowAttributes(ctypes.Structure):
+    _fields_ = [('x', ctypes.c_int), ('y', ctypes.c_int), ('width', ctypes.c_int), ('height', ctypes.c_int),
+                ('border_width', ctypes.c_int), ('depth', ctypes.c_int), ('visual', ctypes.c_void_p),
+                ('root', ctypes.c_ulong), ('c_class', ctypes.c_int), ('bit_gravity', ctypes.c_int),
+                ('win_gravity', ctypes.c_int), ('backing_store', ctypes.c_int),
+                ('backing_planes', ctypes.c_ulong), ('backing_pixel', ctypes.c_ulong),
+                ('save_under', ctypes.c_int), ('colormap', ctypes.c_ulong), ('map_installed', ctypes.c_int),
+                ('map_state', ctypes.c_int), ('all_event_masks', ctypes.c_long),
+                ('your_event_mask', ctypes.c_long), ('do_not_propagate_mask', ctypes.c_long),
+                ('override_redirect', ctypes.c_int), ('screen', ctypes.c_void_p)]
+
+
+ERREUR_X = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+
+def court(v):
+    return -32768 if v < -32768 else 32767 if v > 32767 else v
+
+
+class EcranX:
+    def __init__(self):
+        X = self.X = ctypes.CDLL(ctypes.util.find_library('X11') or 'libX11.so.6')
+        vp, ul, i, ui = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
+        P = ctypes.POINTER
+        sig = {
+            'XOpenDisplay': ([ctypes.c_char_p], vp), 'XCloseDisplay': ([vp], i),
+            'XDefaultScreen': ([vp], i), 'XRootWindow': ([vp, i], ul), 'XDefaultColormap': ([vp, i], ul),
+            'XSetErrorHandler': ([ERREUR_X], vp),
+            'XCreateGC': ([vp, ul, ul, vp], vp), 'XSetForeground': ([vp, vp, ul], i),
+            'XSetLineAttributes': ([vp, vp, ui, i, i, i], i),
+            'XSetFillStyle': ([vp, vp, i], i), 'XSetTile': ([vp, vp, ul], i), 'XSetTSOrigin': ([vp, vp, i, i], i),
+            'XAllocColor': ([vp, ul, P(XColor)], i),
+            'XFillRectangles': ([vp, ul, vp, ctypes.c_char_p, i], i),
+            'XFillArcs': ([vp, ul, vp, ctypes.c_char_p, i], i),
+            'XDrawSegments': ([vp, ul, vp, ctypes.c_char_p, i], i),
+            'XClearArea': ([vp, ul, i, i, ui, ui, i], i),
+            'XFlush': ([vp], i),
+            'XGetGeometry': ([vp, ul, P(ul), P(i), P(i), P(ui), P(ui), P(ui), P(ui)], i),
+            'XInternAtom': ([vp, ctypes.c_char_p, i], ul),
+            'XGetWindowProperty': ([vp, ul, ul, ctypes.c_long, ctypes.c_long, i, ul, P(ul), P(i), P(ul), P(ul),
+                                    P(P(ctypes.c_ubyte))], i),
+            'XQueryTree': ([vp, ul, P(ul), P(ul), P(P(ul)), P(ui)], i),
+            'XGetWindowAttributes': ([vp, ul, P(XWindowAttributes)], i),
+            'XFree': ([vp], i),
+        }
+        for nom, (args, res) in sig.items():
+            f = getattr(X, nom)
+            f.argtypes, f.restype = args, res
+        self.dpy = X.XOpenDisplay(None)
+        if not self.dpy:
+            raise RuntimeError("pas d'affichage X (DISPLAY)")
+        # Une fenêtre qui disparaît pendant qu'on la regarde ne doit pas arrêter le programme
+        self._erreurs = ERREUR_X(lambda d, e: 0)
+        X.XSetErrorHandler(self._erreurs)
+        ecran = X.XDefaultScreen(self.dpy)
+        self.root = X.XRootWindow(self.dpy, ecran)
+        self.cmap = X.XDefaultColormap(self.dpy, ecran)
+        self.gc = X.XCreateGC(self.dpy, self.root, 0, None)
+        self.gc_fond = X.XCreateGC(self.dpy, self.root, 0, None)
+        self.couleurs = {}
+        self.largeur_trait = None
+        self.tuile = 0
+        self.relire_fond()
+
+    def taille(self):
+        r, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
+        w, h, b, d = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+        self.X.XGetGeometry(self.dpy, self.root, r, x, y, w, h, b, d)
+        return w.value, h.value
+
+    def relire_fond(self):
+        """Retrouve l'image de fond posée par feh : on s'en sert pour effacer d'un seul coup."""
+        X = self.X
+        self.tuile = 0
+        atome = X.XInternAtom(self.dpy, b'_XROOTPMAP_ID', 1)
+        if not atome:
+            return
+        typ, fmt, n, reste = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+        data = ctypes.POINTER(ctypes.c_ubyte)()
+        if X.XGetWindowProperty(self.dpy, self.root, atome, 0, 1, 0, 20, typ, fmt, n, reste, data) == 0 and data:
+            if n.value == 1 and fmt.value == 32:
+                self.tuile = ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0]
+            X.XFree(data)
+        if self.tuile:
+            X.XSetTile(self.dpy, self.gc_fond, self.tuile)
+            X.XSetFillStyle(self.dpy, self.gc_fond, 1)          # FillTiled
+            X.XSetTSOrigin(self.dpy, self.gc_fond, 0, 0)
+
+    def pixel(self, rgb):
+        p = self.couleurs.get(rgb)
+        if p is None:
+            c = XColor(0, rgb[0] * 257, rgb[1] * 257, rgb[2] * 257, b'\x07', b'\x00')
+            p = c.pixel if self.X.XAllocColor(self.dpy, self.cmap, ctypes.byref(c)) else 0xFFFFFF
+            self.couleurs[rgb] = p
+        return p
+
+    @staticmethod
+    def paquet(boites, angles=False):
+        v = []
+        for x, y, w, h in boites:
+            if w > 0 and h > 0:
+                v += (court(x), court(y), min(w, 32767), min(h, 32767))
+                if angles:
+                    v += (0, 23040)                                # cercle complet (360 × 64)
+        n = len(v) // (6 if angles else 4)
+        return struct.pack('=%dh' % len(v), *v), n
+
+    def executer(self, effacer, ops):
+        X, dpy, root, gc = self.X, self.dpy, self.root, self.gc
+        if effacer:
+            if self.tuile:
+                buf, n = self.paquet(effacer)
+                X.XFillRectangles(dpy, root, self.gc_fond, buf, n)
+            else:
+                for x, y, w, h in effacer:
+                    if w > 0 and h > 0:
+                        X.XClearArea(dpy, root, court(x), court(y), w, h, 0)
+        for op in ops:
+            X.XSetForeground(dpy, gc, self.pixel(op[1]))
+            if op[0] == 'segs':
+                if op[2] != self.largeur_trait:
+                    X.XSetLineAttributes(dpy, gc, op[2], 0, 2, 1)   # trait plein, bouts ronds
+                    self.largeur_trait = op[2]
+                v = [court(a) for s in op[3] for a in s]
+                X.XDrawSegments(dpy, root, gc, struct.pack('=%dh' % len(v), *v), len(op[3]))
+            elif op[0] == 'arcs':
+                buf, n = self.paquet(op[2], angles=True)
+                X.XFillArcs(dpy, root, gc, buf, n)
+            else:
+                buf, n = self.paquet(op[2])
+                X.XFillRectangles(dpy, root, gc, buf, n)
+        X.XFlush(dpy)
+
+    def couvert(self, W, H):
+        """Vrai si une fenêtre visible couvre au moins un quart de l'écran (le fond est alors caché)."""
+        X = self.X
+        r, parent, n = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_uint()
+        enfants = ctypes.POINTER(ctypes.c_ulong)()
+        if not X.XQueryTree(self.dpy, self.root, r, parent, enfants, n):
+            return False
+        a = XWindowAttributes()
+        try:
+            for i in range(n.value):
+                if X.XGetWindowAttributes(self.dpy, enfants[i], ctypes.byref(a)) and a.map_state == 2 \
+                        and not a.override_redirect and a.width * a.height * 4 >= W * H:
+                    return True
+            return False
+        finally:
+            if enfants:
+                X.XFree(enfants)
+
+    def fermer(self):
+        self.X.XCloseDisplay(self.dpy)
+
+
+# ======================= PROGRAMME PRINCIPAL =======================
+def lire_conf():
+    conf = {}
+    try:
+        with open(CONF, encoding='utf-8', errors='replace') as f:
+            for ligne in f:
+                cle, egal, val = ligne.strip().partition('=')
+                if egal:
+                    conf[cle.strip()] = val.strip().strip('"')
+    except OSError:
+        pass
+    return conf
+
+
+def saison(conf):
+    theme = conf.get('THEME', 'auto')
+    if theme in ('noel', 'normal'):
+        return theme
+    md = os.environ.get('NEONDECK_DATE') or time.strftime('%m%d')
+    return 'noel' if md.startswith('12') or md == '0101' else 'normal'
+
+
+def poser_fond(chemin):
+    try:
+        subprocess.run(['feh', '--no-fehbg', '--bg-fill', chemin], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def journal(msg):
+    print(time.strftime('%Y-%m-%d %H:%M:%S'), msg, flush=True)
+
+
+def main():
+    dossier = os.environ.get('XDG_RUNTIME_DIR') or '/tmp'
+    try:
+        sys.stdout = sys.stderr = open(os.path.join(dossier, 'neondeck-fond-anime.log'), 'w', encoding='utf-8')
+    except OSError:
+        pass
+    for f in (FOND_FIXE, FOND_ANIME, GEOMETRIE):
+        if not os.path.exists(f):
+            journal(f'fichier manquant : {f} (le fond reste fixe)')
+            return
+    with open(GEOMETRIE, encoding='utf-8') as f:
+        geo = json.load(f)
+
+    arret = []
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda *_: arret.append(1))
+
+    ecran = EcranX()
+    W, H = ecran.taille()
+    scene = Scene(geo, W, H)
+    journal(f'démarrage : écran {W}x{H}, {len(scene.flocons)} flocons, {len(scene.ampoules)} ampoules')
+    mode, couvert, fond_de_sortie = None, False, FOND_FIXE
+    debut = dernier = time.monotonic()
+    prochain_reglage = prochaine_verif = 0.0
+    periode = 1.0 / IPS
+    try:
+        while not arret:
+            now = time.monotonic()
+            if now >= prochain_reglage:                 # réglages, saison et taille de l'écran : toutes les 3 s
+                prochain_reglage = now + 3.0
+                conf = lire_conf()
+                if saison(conf) != 'noel':
+                    journal('fin de la saison de Noël : fond normal')
+                    poser_fond(FOND_NORMAL)
+                    fond_de_sortie = None
+                    return
+                anime = conf.get('FOND_ANIME', 'oui') != 'non' and conf.get('POWER_MODE', 'normal') != 'eco'
+                if ecran.taille() != (W, H):
+                    W, H = ecran.taille()
+                    scene = Scene(geo, W, H)
+                    mode = None                         # reposer le fond à la nouvelle taille
+                    journal(f'nouvelle taille d\'écran : {W}x{H}')
+                if anime and mode != 'anime':
+                    poser_fond(FOND_ANIME)
+                    ecran.relire_fond()
+                    scene.oublier()
+                    mode, couvert, prochaine_verif = 'anime', False, 0.0
+                    journal('animation en marche')
+                elif not anime and mode != 'fixe':
+                    poser_fond(FOND_FIXE)
+                    mode = 'fixe'
+                    journal('fond fixe (mode éco, ou FOND_ANIME=non)')
+            if mode == 'anime':
+                if now >= prochaine_verif:              # une fenêtre couvre-t-elle le fond ?
+                    prochaine_verif = now + 0.5
+                    c = ecran.couvert(W, H)
+                    if c and not couvert:
+                        # Pause : guirlandes allumées, sans neige. Si le fond se voit quand même
+                        # (fenêtre mal détectée), il ressemble au fond fixe. Effacé à la reprise.
+                        ecran.executer(*scene.pose())
+                    couvert = c
+                if not couvert:
+                    effacer, ops = scene.image(now - debut, min(0.2, now - dernier))
+                    ecran.executer(effacer, ops)
+            dernier = now
+            attente = periode if mode == 'anime' and not couvert else 0.5
+            time.sleep(max(0.005, attente - (time.monotonic() - now)))
+    except Exception:
+        journal('erreur :\n' + traceback.format_exc())
+    finally:
+        if fond_de_sortie and mode == 'anime':
+            poser_fond(fond_de_sortie)                  # ne pas laisser les ampoules éteintes
+        ecran.fermer()
+        journal('arrêt')
+
+
+if __name__ == '__main__':
+    main()

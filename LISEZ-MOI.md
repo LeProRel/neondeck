@@ -78,6 +78,7 @@ sudo bash /boot/firmware/neondeck/install.sh
 | `deck wifi` | change de réseau Wi-Fi |
 | `deck power eco` / `normal` / `perf` | mode d'énergie |
 | `deck screen ...` | réglages de l'écran (voir plus bas) |
+| `deck fond anime` / `fixe` | fond d'écran de Noël animé ou fixe |
 | `deck status` | infos détaillées (température, alimentation, batterie…) |
 | `deck update` | met à jour le système (la place est vérifiée avant) |
 | `deck note` | ouvre une note du jour dans `~/notes` |
@@ -117,6 +118,17 @@ prend automatiquement toute la place disponible. Un rappel des touches s'affiche
 | Alt+m | menu `deck` |
 | Impr écran | capture dans `~/captures` |
 | Alt+Shift+E | quitter le bureau |
+
+### Le thème de Noël (du 1er décembre au 1er janvier)
+
+Le terminal et le bureau passent en couleurs de Noël tout seuls. Sur le bureau, le fond est **animé** :
+la neige tombe, les guirlandes des sapins s'allument (le programme de lumières change toutes les 15 secondes),
+l'étoile du grand sapin scintille, et une étoile filante passe de temps en temps.
+
+- L'animation se met en pause quand une fenêtre couvre le fond : elle ne ralentit pas tes applis.
+- En mode éco (`deck power eco`), le fond redevient fixe pour économiser la batterie.
+- `deck fond fixe` coupe l'animation, et `deck fond anime` la remet.
+- Pour forcer le thème : `THEME=noel` ou `THEME=normal` dans `/etc/neondeck.conf` (par défaut : `THEME=auto`).
 
 ### Outils toujours présents
 
@@ -215,7 +227,7 @@ Les seuils se changent dans `/etc/neondeck.conf` (`DISK_WARN`, `DISK_CRIT`, `MAR
   - les **UPS HAT Waveshare** et leurs clones (puce INA219 aux adresses I2C 0x42 / 0x43). Dans ce cas, le pourcentage est une estimation tirée de la tension.
   - une simple powerbank n'a pas de jauge : la barre affiche alors seulement les alertes.
 - **Arrêt propre automatique** à 5 % de batterie, pour protéger la carte SD (`BAT_SHUTDOWN` dans `/etc/neondeck.conf`).
-- `deck power eco` : processeur ralenti, Bluetooth coupé, LED éteintes. C'est l'autonomie maximale.
+- `deck power eco` : processeur ralenti, Bluetooth coupé, LED éteintes, fond d'écran fixe. C'est l'autonomie maximale.
   `deck power normal` remet les réglages standards.
 
 ---
@@ -268,6 +280,8 @@ PREPARER-CARTE.bat      à double-cliquer après le flash (lance preparer-carte.
 preparer-carte.ps1      copie NeonDeck sur la carte et programme l'installation
 LISEZ-MOI.md            ce guide
 outils/make-wallpaper.py   génère le fond d'écran néon
+outils/make-wallpaper-noel.py   génère les fonds de Noël (fixe, et socle du fond animé avec --anime)
+outils/apercu-fond-anime.py     aperçu du fond animé sur un PC, en GIF (il faut Pillow)
 boitier/                le boîtier imprimé en 3D (OpenSCAD + STL + aperçus)
 neondeck/               ce qui va sur la carte puis dans /opt/neondeck
   install.sh            installation de la base (sur le Pi)
@@ -277,6 +291,8 @@ neondeck/               ce qui va sur la carte puis dans /opt/neondeck
   bin/deck-battery      lecture de la jauge de batterie
   bin/deck-status       barre d'état du terminal
   bin/deck-banner       écran d'accueil
+  bin/deck-fond         pose le fond d'écran selon la saison
+  bin/deck-fond-anime   le fond de Noël animé (Python, sans dépendance)
   bin/sillage           le jeu de motos de lumière en réseau (Python, sans dépendance)
   lib/common.sh         fonctions partagées
   modules/*.list        contenu de chaque module

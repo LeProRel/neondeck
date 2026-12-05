@@ -26,6 +26,7 @@ ${C_MAG}${C_B}deck${C_0} - centre de contrôle NeonDeck OS $(version)
   ${C_CYA}deck wifi${C_0}                    réglages Wi-Fi / réseau
   ${C_CYA}deck power eco|normal|perf${C_0}   mode d'énergie (eco = plus d'autonomie)
   ${C_CYA}deck screen${C_0}                  réglages de l'écran (voir « deck screen aide »)
+  ${C_CYA}deck fond anime|fixe${C_0}         fond d'écran de Noël animé (neige, guirlandes) ou fixe
   ${C_CYA}deck status${C_0}                  infos système détaillées
   ${C_CYA}deck update${C_0}                  cherche et installe les mises à jour (NeonDeck + système)
   ${C_CYA}deck update --check${C_0}          regarde seulement s'il y a une nouvelle version de NeonDeck
@@ -297,7 +298,7 @@ power_cmd() {
     eco|normal|perf)
       need_root; conf_set POWER_MODE "$1"; power_apply
       case "$1" in
-        eco)    ok "Mode ÉCO : processeur ralenti, Bluetooth coupé, LED éteintes -> plus d'autonomie." ;;
+        eco)    ok "Mode ÉCO : processeur ralenti, Bluetooth coupé, LED éteintes, fond d'écran fixe -> plus d'autonomie." ;;
         normal) ok "Mode NORMAL : réglages standards." ;;
         perf)   ok "Mode PERF : processeur toujours à fond (chauffe et consomme plus)." ;;
       esac ;;
@@ -560,6 +561,22 @@ update() { # deck update [--check [--quiet] | --neondeck]
   return 0
 }
 
+# ======================= FOND D'ÉCRAN =======================
+fond_cmd() { # deck fond [anime | fixe]  (le fond animé de Noël : neige, guirlandes, étoiles filantes)
+  case "${1:-}" in
+    anime|animé|animation|on)
+      need_root; conf_set FOND_ANIME oui
+      ok "Fond animé à Noël : il repart sur le bureau dans quelques secondes (sauf en mode éco)." ;;
+    fixe|off)
+      need_root; conf_set FOND_ANIME non
+      ok "Fond fixe : l'animation s'arrête dans quelques secondes.  (deck fond anime pour la remettre)" ;;
+    "")
+      if [ "$(conf_get FOND_ANIME oui)" = non ]; then echo "Fond d'écran de Noël : fixe"; else echo "Fond d'écran de Noël : animé (fixe en mode éco)"; fi
+      echo "Changer :  deck fond anime   ou   deck fond fixe" ;;
+    *) die "Utilisation : deck fond anime | fixe" ;;
+  esac
+}
+
 # ======================= DIVERS =======================
 note() {
   local d="$HOME/notes" n="${1:-$(date +%F)}"
@@ -686,6 +703,7 @@ case "$cmd" in
   space|espace|disk)    space_cmd "$@" ;;
   power|energie)        power_cmd "$@" ;;
   screen|ecran)         screen_cmd "$@" ;;
+  fond)                 fond_cmd "$@" ;;
   wifi|reseau)          nmtui ;;
   update|maj)           update "$@" ;;
   note|notes)           note "$@" ;;

@@ -1,6 +1,21 @@
 #!/bin/bash
-# deck-fond : pose le fond d'écran du bureau selon la saison
+# deck-fond : pose le fond d'écran du bureau selon la saison (lancé par i3 à chaque démarrage / rechargement).
+# À Noël, lance aussi le fond animé (deck-fond-anime) : neige, guirlandes, étoiles filantes.
+# Il se règle tout seul ensuite : fond fixe en mode éco ou avec FOND_ANIME=non, arrêt à la fin de la saison.
 . /opt/neondeck/lib/common.sh
-f=/opt/neondeck/config/wallpaper.png
-[ "$(nd_saison)" = noel ] && [ -f /opt/neondeck/config/wallpaper-noel.png ] && f=/opt/neondeck/config/wallpaper-noel.png
-exec feh --no-fehbg --bg-fill "$f"
+C=/opt/neondeck/config
+f=$C/wallpaper.png
+[ "$(nd_saison)" = noel ] && [ -f "$C/wallpaper-noel.png" ] && f=$C/wallpaper-noel.png
+feh --no-fehbg --bg-fill "$f"
+
+# Une seule animation à la fois : on arrête l'ancienne (rechargement d'i3) et on attend qu'elle soit finie
+if pkill -u "$(id -u)" -f 'bin/deck-fond-anime' 2>/dev/null; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -u "$(id -u)" -f 'bin/deck-fond-anime' >/dev/null || break
+    sleep 0.3
+  done
+fi
+if [ "$(nd_saison)" = noel ] && command -v python3 >/dev/null; then
+  setsid -f python3 /opt/neondeck/bin/deck-fond-anime </dev/null >/dev/null 2>&1
+fi
+exit 0
