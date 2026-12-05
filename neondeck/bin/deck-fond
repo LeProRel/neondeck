@@ -1,0 +1,6 @@
+#!/bin/bash
+# deck-fond : pose le fond d'écran du bureau selon la saison
+. /opt/neondeck/lib/common.sh
+f=/opt/neondeck/config/wallpaper.png
+[ "$(nd_saison)" = noel ] && [ -f /opt/neondeck/config/wallpaper-noel.png ] && f=/opt/neondeck/config/wallpaper-noel.png
+exec feh --no-fehbg --bg-fill "$f"

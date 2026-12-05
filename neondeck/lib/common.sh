@@ -125,3 +125,14 @@ apt_install_available() { # n'installe que les paquets qui existent (ignore les 
   [ ${#ok_pkgs[@]} -eq 0 ] && return 0
   apt_install "${ok_pkgs[@]}"
 }
+
+# ---------- saison ----------
+# « noel » du 1er décembre au 1er janvier inclus, sinon « normal ».
+# Forçable dans /etc/neondeck.conf : THEME=auto (défaut), THEME=noel ou THEME=normal.
+nd_saison() {
+  local t md
+  t="$(conf_get THEME auto)"
+  case "$t" in noel|normal) echo "$t"; return ;; esac
+  md="${NEONDECK_DATE:-$(date +%m%d)}"
+  if [[ "$md" == 12* || "$md" == 0101 ]]; then echo noel; else echo normal; fi
+}

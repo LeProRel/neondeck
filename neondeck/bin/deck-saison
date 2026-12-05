@@ -1,0 +1,4 @@
+#!/bin/bash
+# deck-saison : affiche « noel » (1er décembre -> 1er janvier) ou « normal »
+. /opt/neondeck/lib/common.sh
+nd_saison

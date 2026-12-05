@@ -578,6 +578,11 @@ autologin() {
 boot_apply() { # appelé au démarrage par neondeck-boot.service
   setvtrgb "$ND_DIR/config/neon.vtrgb" 2>/dev/null || true
   power_apply
+  # message de saison sur l'écran de connexion (avant même de se connecter)
+  sed -i '/JOYEUX NO/d' /etc/issue 2>/dev/null
+  if [ "$(nd_saison)" = noel ]; then
+    printf '\\e{lightred}  *  JOYEUX NOËL  *  \\e{lightgreen}de la part de NeonDeck\\e{reset}\n\n' >> /etc/issue
+  fi
 }
 
 # ======================= MENU =======================

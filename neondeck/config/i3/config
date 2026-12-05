@@ -22,7 +22,7 @@ gaps inner 4
 floating_modifier $mod
 focus_follows_mouse no
 
-exec_always --no-startup-id feh --no-fehbg --bg-fill /opt/neondeck/config/wallpaper.png
+exec_always --no-startup-id /opt/neondeck/bin/deck-fond
 exec --no-startup-id dunst -config /opt/neondeck/config/dunstrc
 exec --no-startup-id /opt/neondeck/bin/deck-aide --bienvenue
 
