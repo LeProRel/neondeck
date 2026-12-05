@@ -1,0 +1,65 @@
+# NeonDeck OS - catalogue du menu des applications
+#   (Alt+d ou clic gauche sur la barre du bureau, « Applications » dans le menu deck, commande « deck applis »)
+#
+# Une ligne par appli :   Rubrique|Nom|Description courte|Type|Commande
+#   Type  term  = s'ouvre dans un terminal
+#         pause = s'ouvre dans un terminal et attend Entrée à la fin (commandes qui affichent un résultat)
+#         gui   = fenêtre graphique (seulement quand le bureau est lancé)
+# Seules les applis installées apparaissent (le premier mot de la commande doit exister).
+# Si deux lignes ont la même rubrique et le même nom, seule la première disponible est gardée.
+# Les rubriques s'affichent dans l'ordre de ce fichier.
+
+Jeux|Sillage|motos de lumière en réseau|term|sillage
+Jeux|NetHack|aventure dans un donjon|term|nethack
+Jeux|Ninvaders|envahisseurs de l'espace|term|ninvaders
+Jeux|Bastet|blocs qui tombent|term|bastet
+Jeux|Moon-buggy|jeep sur la Lune|term|moon-buggy
+Jeux|Nsnake|le serpent|term|nsnake
+Jeux|Nudoku|sudoku|term|nudoku
+Jeux|Greed|mange les chiffres|term|greed
+Jeux|Freesweep|démineur|term|freesweep
+Jeux|Robots|échappe aux robots|term|robots
+Jeux|Worm|le ver de terre|term|worm
+Jeux|ATC|contrôleur aérien|term|atc
+Jeux|Armagetron|motos de lumière en 3D|gui|armagetronad
+Jeux|RetroArch|consoles rétro (~/roms)|gui|retroarch
+
+Internet|Chromium|navigateur web|gui|chromium
+Internet|Chromium|navigateur web|gui|chromium-browser
+Internet|Firefox|navigateur web|gui|firefox-esr
+Internet|w3m|navigateur en mode texte|term|w3m https://lite.duckduckgo.com/lite/
+
+Multimédia|Musique|lecteur cmus (~/musique)|term|cmus
+Multimédia|Volume|réglage du son|term|alsamixer
+
+Programmation|Python|console Python 3|term|python3
+Programmation|Geany|éditeur de code|gui|geany
+Programmation|Micro|éditeur de texte|term|micro
+
+Électronique|Broches GPIO|plan des broches du Pi|pause|pinout
+Électronique|Scanner I2C|appareils branchés en I2C|pause|i2cdetect -y 1
+Électronique|Port série|minicom (Arduino…)|term|minicom -s
+Électronique|PulseView|analyseur logique|gui|pulseview
+
+Radio|Gqrx|récepteur radio SDR|gui|gqrx
+Radio|rtl_433|capteurs 433 MHz (Ctrl+C)|term|rtl_433
+Radio|Test clé SDR|vérifie la clé (Ctrl+C)|term|rtl_test
+
+Réseau & sécurité|Wireshark|analyse du trafic|gui|wireshark
+Réseau & sécurité|Wavemon|qualité du Wi-Fi|term|wavemon
+Réseau & sécurité|Appareils|qui est sur mon réseau|pause|sudo arp-scan --localnet
+Réseau & sécurité|Trafic|débit par connexion|term|sudo iftop
+Réseau & sécurité|Trafic par appli|nethogs|term|sudo nethogs
+Réseau & sécurité|Bettercap|boîte à outils réseau|term|sudo bettercap
+
+Outils|Fichiers|explorateur de fichiers|term|mc
+Outils|Notes|carnet de notes (~/notes)|term|deck note
+Outils|Espace disque|ce qui prend de la place|term|ncdu ~
+Outils|Calculatrice|tape un calcul, « quit » = sortir|term|bc -lq
+
+Système|Terminal|nouveau terminal|gui|urxvt
+Système|Menu deck|réglages NeonDeck|term|deck
+Système|Wi-Fi|connexion au réseau|term|nmtui
+Système|Moniteur|processeur et mémoire|term|btop
+Système|Infos système|résumé du cyberdeck|pause|deck status
+Système|Mises à jour|NeonDeck + système|pause|deck update

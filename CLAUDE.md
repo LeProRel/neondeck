@@ -3,7 +3,7 @@
 Cyberdeck à base de **Raspberry Pi 3 Model B**. Tout est rédigé en français. L'utilisateur est débutant en Linux :
 expliquer étape par étape, **poser des questions avant de concevoir**, et dire clairement ce qui n'a pas été testé sur le vrai matériel.
 
-## Logiciel : NeonDeck OS (dossier `neondeck/`, version dans `neondeck/VERSION`, actuellement 1.4)
+## Logiciel : NeonDeck OS (dossier `neondeck/`, version dans `neondeck/VERSION`, actuellement 1.5)
 - Couche installée par-dessus Raspberry Pi OS Lite 64 bits (Trixie). Première installation : Raspberry Pi Imager,
   puis `PREPARER-CARTE.bat`, qui copie `neondeck/` sur la partition de démarrage et ajoute un `runcmd` cloud-init.
 - **Mises à jour** : publier sur la branche `main`, augmenter `neondeck/VERSION`, puis l'utilisateur tape `deck update`
@@ -12,8 +12,14 @@ expliquer étape par étape, **poser des questions avant de concevoir**, et dire
   - `bin/deck` : menu whiptail, modules, écran, énergie, espace disque, mise à jour ;
   - `deck-banner`, `deck-status` (barre tmux), `deck-monitor` (timer chaque minute) ;
   - `deck-battery` (jauge sysfs, PiSugar ou INA219), `sillage` (jeu réseau Python sans dépendance) ;
-  - `deck-fond` / `deck-saison` : thème de Noël automatique du 1er décembre au 1er janvier.
-- Bureau i3 lancé à la demande (`deck gui`), config dans `config/`. Tous les fichiers doivent rester en **fins de ligne LF**,
+  - `deck-fond` / `deck-saison` : thème de Noël automatique du 1er décembre au 1er janvier ;
+  - `deck-apps` : menu des applis rangées par rubriques (catalogue `config/applications.list`, seules les applis
+    installées s'affichent). Rofi sur le bureau (Alt+d, clic gauche sur la barre), whiptail dans le terminal
+    (`deck applis`, entrée « Applications » du menu). `deck-apps --liste` montre ce que le menu contient.
+- Bureau i3 lancé à la demande (`deck gui`), config dans `config/`. `xinitrc` impose `Xft.dpi` (réglage `DPI`,
+  96 par défaut, dans `/etc/neondeck.conf`). Sinon i3bar calcule la taille du texte à partir des dimensions annoncées
+  par l'écran : sur le téléviseur de l'utilisateur, la barre n'affichait plus qu'un carré rose et des traits.
+  Diagnostic de la 1.5, pas encore confirmé sur le Pi. Tous les fichiers doivent rester en **fins de ligne LF**,
   sans BOM (voir `.gitattributes`).
 
 ## Matériel retenu (pas encore acheté, sauf le Pi)
@@ -28,6 +34,7 @@ clavier Rii Mini i8 AZERTY, ventilateur 30 mm. Budget d'environ 128 € hors por
   Jamais imprimé à ce jour.
 
 ## En attente
+- Confirmer sur le Pi (après `deck update` en 1.5) que la barre du bureau affiche bien les infos, la date et l'heure.
 - Mesures réelles du PiSugar (`hauteur_pi`, `fenetre_batterie`) pour ajuster le boîtier.
 - Installer `pisugar-server` dans NeonDeck à la réception du PiSugar.
 - Configurer l'écran avec `deck screen` à sa réception.

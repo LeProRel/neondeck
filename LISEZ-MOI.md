@@ -68,6 +68,7 @@ sudo bash /boot/firmware/neondeck/install.sh
 | Commande | Effet |
 |---|---|
 | `deck` | ouvre le menu |
+| `deck applis` | les applications rangées par rubriques (Jeux, Internet, Outils…) |
 | `deck gui` | lance le bureau graphique (Alt+Shift+E pour revenir au terminal) |
 | `deck module list` | liste les modules |
 | `deck module install reseau` | installe un module (la place est vérifiée avant) |
@@ -103,9 +104,10 @@ prend automatiquement toute la place disponible. Un rappel des touches s'affiche
 | Touche | Effet |
 |---|---|
 | **Alt+F1** | **affiche toutes les touches** |
-| Alt+d | ouvrir une application : tape le début du nom (ex. `chrom`) puis Entrée |
+| Alt+d | applications : choisis une rubrique (Jeux, Internet…), puis l'appli. Échap = retour |
+| Alt+Shift+d | lancer une commande en tapant son nom |
 | Alt+Entrée | terminal |
-| clic gauche sur la barre du haut | ouvrir une application |
+| clic gauche sur la barre du haut | applications (comme Alt+d) |
 | clic droit sur la barre du haut | menu `deck` |
 | Alt+q | fermer la fenêtre |
 | Alt+flèches | changer de fenêtre (Alt+Shift+flèches pour la déplacer) |
@@ -165,7 +167,7 @@ Avec tous les modules, il reste environ 7 Go libres sur ta carte de 16 Go.
 
 Des motos de lumière laissent un mur derrière elles. Si tu touches un mur, un sillage (même le tien) ou une autre moto, tu es éliminé.
 Le dernier en piste gagne la manche, et le premier à 5 manches gagne la partie. De 2 à 6 joueurs, avec des bots si besoin.
-Sillage est **toujours installé** : tape `sillage`, ou choisis-le dans le menu `deck` (et avec **Alt+d** sur le bureau).
+Sillage est **toujours installé** : tape `sillage`, ou choisis-le dans le menu `deck` > Applications > Jeux (et avec **Alt+d** > Jeux sur le bureau).
 
 | Touches | |
 |---|---|
@@ -247,6 +249,8 @@ Puis redémarre : `sudo reboot`. Les fichiers d'origine sont sauvegardés sous `
 | Revenir au terminal depuis le bureau | Alt+Shift+E |
 | La carte est pleine | `deck space`, puis `deck space clean`, ou `deck module remove …` |
 | Mettre à jour NeonDeck | `deck update` (voir « Mises à jour » plus haut) |
+| Texte de la barre du bureau trop petit ou trop gros | ajoute `DPI=120` (plus gros) ou `DPI=80` (plus petit) dans `/etc/neondeck.conf` (`sudo micro /etc/neondeck.conf`), puis relance le bureau. Par défaut : 96 |
+| Ajouter une appli au menu des applications | une ligne dans `/opt/neondeck/config/applications.list` (le mode d'emploi est en haut du fichier ; il est remplacé à chaque mise à jour) |
 
 ---
 
@@ -268,6 +272,7 @@ boitier/                le boîtier imprimé en 3D (OpenSCAD + STL + aperçus)
 neondeck/               ce qui va sur la carte puis dans /opt/neondeck
   install.sh            installation de la base (sur le Pi)
   bin/deck              le menu et toutes les commandes deck
+  bin/deck-apps         le menu des applications par rubriques (Alt+d, deck applis)
   bin/deck-monitor      surveillance chaque minute (SD, batterie, alimentation)
   bin/deck-battery      lecture de la jauge de batterie
   bin/deck-status       barre d'état du terminal
@@ -276,5 +281,6 @@ neondeck/               ce qui va sur la carte puis dans /opt/neondeck
   lib/common.sh         fonctions partagées
   modules/*.list        contenu de chaque module
   config/               thème néon : console, tmux, i3, terminal, lanceur, fond d'écran
+  config/applications.list  le catalogue du menu des applications
   systemd/              services de démarrage et de surveillance
 ```

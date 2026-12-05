@@ -1,8 +1,19 @@
 #!/bin/sh
 # NeonDeck OS - démarrage du bureau (lancé par « deck gui » / startx)
-ROTATE=$(sed -n 's/^ROTATE=//p' /etc/neondeck.conf 2>/dev/null)
+ROTATE=$(sed -n 's/^ROTATE=//p' /etc/neondeck.conf 2>/dev/null | tail -n1)
+
+# Taille du texte : sans réglage, la barre du haut calcule la taille des lettres à partir des
+# dimensions que l'écran annonce. Beaucoup de téléviseurs annoncent n'importe quoi, et le texte
+# de la barre devient minuscule (invisible). On impose donc une valeur fixe : DPI=96 par défaut,
+# modifiable dans /etc/neondeck.conf (plus grand = texte plus gros, ex. DPI=120).
+DPI=$(sed -n 's/^DPI=//p' /etc/neondeck.conf 2>/dev/null | tail -n1 | tr -d '" ')
+case "$DPI" in ''|*[!0-9]*) DPI=96 ;; esac
+{ [ "$DPI" -ge 48 ] && [ "$DPI" -le 300 ]; } || DPI=96
+
 xrdb -nocpp -merge /opt/neondeck/config/Xresources
+printf 'Xft.dpi: %s\n' "$DPI" | xrdb -nocpp -merge
 [ -f "$HOME/.Xresources" ] && xrdb -nocpp -merge "$HOME/.Xresources"
+
 LAYOUT=$(sed -n 's/^XKBLAYOUT=//p' /etc/default/keyboard 2>/dev/null | tr -d '"')
 setxkbmap "${LAYOUT:-fr}" 2>/dev/null
 case "$ROTATE" in
@@ -10,5 +21,6 @@ case "$ROTATE" in
   180) xrandr -o inverted ;;
   270) xrandr -o left ;;
 esac
+xrandr --dpi "$DPI" 2>/dev/null   # après la rotation, qui change les dimensions de l'écran
 xsetroot -cursor_name left_ptr -solid "#0a0a14"
 exec i3

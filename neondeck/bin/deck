@@ -16,6 +16,7 @@ cat <<EOF
 ${C_MAG}${C_B}deck${C_0} - centre de contrôle NeonDeck OS $(version)
 
   ${C_CYA}deck${C_0}                         ouvre le menu
+  ${C_CYA}deck applis${C_0}                  les applications rangées par rubriques (jeux, internet…)
   ${C_CYA}deck gui${C_0}                     lance le bureau graphique (module bureau)
   ${C_CYA}deck module list${C_0}             liste des modules
   ${C_CYA}deck module install NOM${C_0}      ajoute un module (vérifie la place avant)
@@ -101,9 +102,8 @@ hook_post() {
       ok "Musique :  cmus     Vidéo (même sans bureau) :  mpv fichier.mp4"
       mod_installed bureau && ok "Jeux rétro :  retroarch  (mets tes propres jeux dans ~/roms)" ;;
     jeux)
-      ok "Jeux du terminal :  nethack, ninvaders, bastet, moon-buggy, nsnake, nudoku, greed, freesweep"
-      ok "Sillage (en réseau) :  sillage     -   la liste des jeux bsdgames :  ls /usr/games"
-      mod_installed bureau && ok "Armagetron Advanced (bureau) :  Alt+d puis « armagetron »" ;;
+      ok "Tous les jeux sont rangés dans :  deck applis  > Jeux   (sur le bureau : Alt+d > Jeux)"
+      ok "Autres jeux bsdgames :  ls /usr/games" ;;
   esac
 }
 
@@ -586,35 +586,7 @@ boot_apply() { # appelé au démarrage par neondeck-boot.service
 }
 
 # ======================= MENU =======================
-export NEWT_COLORS='
-root=white,black
-border=magenta,black
-window=white,black
-shadow=black,black
-title=brightcyan,black
-button=black,magenta
-actbutton=black,cyan
-compactbutton=white,black
-checkbox=cyan,black
-actcheckbox=black,cyan
-entry=white,black
-label=cyan,black
-listbox=white,black
-actlistbox=black,cyan
-sellistbox=black,magenta
-actsellistbox=black,cyan
-textbox=white,black
-acttextbox=black,cyan
-helpline=black,magenta
-roottext=brightmagenta,black
-emptyscale=black,black
-fullscale=magenta,black
-'
-
-wt_size() { # dimensions adaptées aux petits écrans
-  local r c; read -r r c < <(stty size 2>/dev/null || echo "24 80")
-  WT_H=$(( r > 22 ? 20 : r - 2 )); WT_W=$(( c > 66 ? 64 : c - 2 )); WT_L=$(( WT_H - 8 ))
-}
+# (couleurs NEWT_COLORS et taille wt_size : dans lib/common.sh, partagées avec deck-apps)
 pause_back() { echo; read -r -p "Entrée pour revenir au menu… " _ </dev/tty; }
 run_back() { clear; "$@"; pause_back; }
 show_text() { local t; t="$(mktemp)"; "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$t"; wt_size; whiptail --title " NEONDECK " --scrolltext --textbox "$t" "$WT_H" "$WT_W"; rm -f "$t"; }
@@ -669,8 +641,8 @@ menu() {
     wt_size
     c=$(whiptail --title " NEONDECK // MENU " --backtitle "NeonDeck OS $(version)  |  SD $(disk_used_pct /)%  |  BAT $(cat "$ND_RUN/battery" 2>/dev/null || echo '?')" \
       --menu "Que veux-tu faire ?" "$WT_H" "$WT_W" "$WT_L" \
+      applis "Applications (jeux, internet, outils…)" \
       gui "Lancer le bureau graphique" \
-      sillage "Jouer à Sillage (motos de lumière en réseau)" \
       modules "Ajouter / retirer des modules" \
       wifi "Wi-Fi et réseau" \
       espace "Espace disque (carte SD)" \
@@ -684,8 +656,8 @@ menu() {
       off "Éteindre" \
       3>&1 1>&2 2>&3) || { clear; return 0; }
     case "$c" in
+      applis)   "$ND_DIR/bin/deck-apps" --terminal ;;
       gui)      clear; gui; return ;;
-      sillage)  "$ND_DIR/bin/sillage" ;;
       modules)  menu_modules ;;
       wifi)     nmtui ;;
       espace)   show_text space_report ;;
@@ -708,6 +680,7 @@ case "$cmd" in
   aide|help|-h|--help)  usage ;;
   status|infos|info)    status ;;
   gui|bureau)           gui ;;
+  applis|apps|applications) exec "$ND_DIR/bin/deck-apps" --terminal ;;
   module|modules|mod)   module_cmd "$@" ;;
   space|espace|disk)    space_cmd "$@" ;;
   power|energie)        power_cmd "$@" ;;

@@ -1,6 +1,7 @@
 NEONDECK // BUREAU    (Alt = la touche à gauche de l'espace)
 
- Alt + d             ouvrir une application (Chromium...)
+ Alt + d             applications, rangées par rubriques (Jeux...)
+ Alt + Maj + d       lancer une commande par son nom
  Alt + Entrée        ouvrir un terminal
  Alt + q             fermer la fenêtre
  Alt + flèches       passer d'une fenêtre à l'autre

@@ -1,0 +1,160 @@
+#!/bin/bash
+# deck-apps - les applications de NeonDeck rangées par rubriques (Jeux, Internet, Outils…)
+#   deck-apps              sur le bureau : lanceur rofi (Alt+d, clic gauche sur la barre du haut)
+#   deck-apps --terminal   dans le terminal : menu whiptail (menu deck > Applications, ou « deck applis »)
+#   deck-apps --liste      affiche ce que le menu contient (pour vérifier)
+# Le catalogue est /opt/neondeck/config/applications.list : seules les applis installées apparaissent.
+set -u
+ND_DIR="${ND_DIR:-/opt/neondeck}"
+# shellcheck source=../lib/common.sh
+. "$ND_DIR/lib/common.sh"
+CATALOGUE="${NEONDECK_APPS:-$ND_DIR/config/applications.list}"
+THEME="$ND_DIR/config/rofi-neon.rasi"
+# Certains outils (i2cdetect, iftop, arp-scan…) sont dans /usr/sbin, absent du PATH des utilisateurs.
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin:/usr/games"
+
+MODE=bureau
+case "${1:-}" in
+  --terminal) MODE=terminal ;;
+  --liste)    MODE=liste ;;
+esac
+[ "$MODE" = bureau ] && [ -z "${DISPLAY:-}" ] && MODE=terminal
+
+# ======================= CATALOGUE =======================
+RUBRIQUES=()                                      # dans l'ordre du fichier
+A_RUB=(); A_NOM=(); A_DESC=(); A_TYPE=(); A_CMD=()  # une case par appli disponible
+IDX=()
+
+dans() { local x="$1" y; shift; for y in "$@"; do [ "$x" = "$y" ] && return 0; done; return 1; }
+
+charger() {
+  local rub nom desc type cmd mot i
+  [ -r "$CATALOGUE" ] || return 0
+  while IFS='|' read -r rub nom desc type cmd || [ -n "$rub" ]; do
+    cmd="${cmd%$'\r'}"
+    case "$rub" in ''|'#'*) continue ;; esac
+    [ -n "$nom" ] && [ -n "$cmd" ] || continue
+    case "$type" in
+      term|pause) ;;
+      gui) [ -n "${DISPLAY:-}" ] || continue ;;   # fenêtre graphique : seulement avec le bureau
+      *) continue ;;
+    esac
+    [ "$MODE" = terminal ] && [ "$cmd" = deck ] && continue   # le menu deck est déjà ouvert
+    mot="${cmd#sudo }"; mot="${mot%% *}"
+    command -v "$mot" >/dev/null 2>&1 || continue
+    for i in "${!A_NOM[@]}"; do
+      [ "${A_RUB[$i]}" = "$rub" ] && [ "${A_NOM[$i]}" = "$nom" ] && continue 2
+    done
+    A_RUB+=("$rub"); A_NOM+=("$nom"); A_DESC+=("$desc"); A_TYPE+=("$type"); A_CMD+=("$cmd")
+    dans "$rub" "${RUBRIQUES[@]}" || RUBRIQUES+=("$rub")
+  done < "$CATALOGUE"
+}
+
+indices() { # indices RUBRIQUE -> IDX = numéros des applis de cette rubrique
+  local i
+  IDX=()
+  for i in "${!A_RUB[@]}"; do [ "${A_RUB[$i]}" = "$1" ] && IDX+=("$i"); done
+}
+
+nb_applis() { indices "$1"; if [ ${#IDX[@]} -gt 1 ]; then echo "${#IDX[@]} applis"; else echo "1 appli"; fi; }
+
+conseil() { # petit message affiché en haut de certaines rubriques
+  case "$1" in
+    Réseau*) echo "Seulement sur TON réseau, ou avec une autorisation écrite." ;;
+    Radio)   echo "Branche d'abord ta clé RTL-SDR." ;;
+  esac
+}
+
+lancer() { # lancer NUMERO
+  local nom="${A_NOM[$1]}" type="${A_TYPE[$1]}" cmd="${A_CMD[$1]}" fin=""
+  [ "$type" = pause ] && fin='; printf "\n\033[96mEntrée pour fermer…\033[0m "; read -r _'
+  if [ "$type" = gui ]; then
+    setsid -f bash -c "$cmd" </dev/null >/dev/null 2>&1
+  elif [ "$MODE" = bureau ]; then
+    setsid -f urxvt -title "$nom" -e bash -c "$cmd$fin" </dev/null >/dev/null 2>&1
+  else
+    clear
+    bash -c "$cmd$fin"
+  fi
+}
+
+# ======================= BUREAU (rofi) =======================
+esc()  { local s="$1"; s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; printf '%s' "$s"; }
+pad()  { local n=$(( $2 - ${#1} )); (( n < 1 )) && n=1; printf '%s%*s' "$1" "$n" ''; }
+gris() { printf '<span fgalpha="55%%">%s</span>' "$(esc "$1")"; }
+
+rofi_choix() { # rofi_choix TITRE MESSAGE < lignes -> numéro de la ligne choisie (code 1 si Échap)
+  local args=(-dmenu -i -no-custom -markup-rows -format i -p "$1" -theme "$THEME")
+  [ -n "$2" ] && args+=(-mesg "$(esc "$2")")
+  rofi "${args[@]}"
+}
+
+menu_bureau() {
+  local c r i lignes
+  while true; do
+    lignes=""
+    for r in "${RUBRIQUES[@]}"; do lignes+="$(esc "$(pad "$r" 20)")$(gris "$(nb_applis "$r")")"$'\n'; done
+    lignes+="$(gris "Toutes les applis (recherche par nom)…")"
+    c="$(printf '%s\n' "$lignes" | rofi_choix "Applications" "Entrée : ouvrir    Échap : fermer")" || return 0
+    case "$c" in ''|*[!0-9]*) return 0 ;; esac
+    if [ "$c" -ge "${#RUBRIQUES[@]}" ]; then
+      exec rofi -show drun -show-icons -theme "$THEME"
+    fi
+    r="${RUBRIQUES[$c]}"
+    indices "$r"
+    lignes=""
+    for i in "${IDX[@]}"; do lignes+="$(esc "$(pad "${A_NOM[$i]}" 18)")$(gris "${A_DESC[$i]}")"$'\n'; done
+    lignes+="← Retour"
+    c="$(printf '%s\n' "$lignes" | rofi_choix "$r" "$(conseil "$r")")" || continue   # Échap : retour aux rubriques
+    case "$c" in ''|*[!0-9]*) continue ;; esac
+    [ "$c" -lt "${#IDX[@]}" ] || continue                                              # « Retour »
+    lancer "${IDX[$c]}"
+    return 0
+  done
+}
+
+# ======================= TERMINAL (whiptail) =======================
+menu_rubrique() {
+  local r="$1" c i items msg
+  msg="$(conseil "$r")"; [ -n "$msg" ] || msg="Choisis une appli :"
+  while true; do
+    indices "$r"; wt_size; items=()
+    for i in "${IDX[@]}"; do items+=("${A_NOM[$i]}" "${A_DESC[$i]}"); done
+    c=$(whiptail --title " $r " --ok-button "Ouvrir" --cancel-button "Retour" \
+      --menu "$msg" "$WT_H" "$WT_W" "$WT_L" "${items[@]}" 3>&1 1>&2 2>&3) || return 0
+    for i in "${IDX[@]}"; do
+      [ "${A_NOM[$i]}" = "$c" ] && { lancer "$i"; break; }
+    done
+  done
+}
+
+menu_terminal() {
+  command -v whiptail >/dev/null || die "Il manque whiptail :  sudo apt install whiptail"
+  local c r items
+  trap 'true' INT   # Ctrl+C arrête l'appli lancée, pas le menu
+  while true; do
+    wt_size; items=()
+    for r in "${RUBRIQUES[@]}"; do items+=("$r" "$(nb_applis "$r")"); done
+    c=$(whiptail --title " APPLICATIONS " --ok-button "Ouvrir" --cancel-button "Retour" \
+      --menu "Choisis une rubrique :" "$WT_H" "$WT_W" "$WT_L" "${items[@]}" 3>&1 1>&2 2>&3) || { clear; return 0; }
+    menu_rubrique "$c"
+  done
+}
+
+# ======================= AIGUILLAGE =======================
+charger
+case "$MODE" in
+  liste)
+    [ ${#RUBRIQUES[@]} -gt 0 ] || die "Aucune appli trouvée (catalogue : $CATALOGUE)"
+    for r in "${RUBRIQUES[@]}"; do
+      echo "${C_MAG}${C_B}$r${C_0}  ($(nb_applis "$r"))"
+      indices "$r"
+      for i in "${IDX[@]}"; do printf '  %s %-6s %s\n' "$(pad "${A_NOM[$i]}" 18)" "${A_TYPE[$i]}" "${A_CMD[$i]}"; done
+    done ;;
+  bureau)
+    [ ${#RUBRIQUES[@]} -gt 0 ] || exec rofi -show drun -show-icons -theme "$THEME"
+    menu_bureau ;;
+  terminal)
+    [ ${#RUBRIQUES[@]} -gt 0 ] || die "Aucune appli trouvée (catalogue : $CATALOGUE)"
+    menu_terminal ;;
+esac

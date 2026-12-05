@@ -130,6 +130,19 @@ if command -v raspi-config >/dev/null; then
   raspi-config nonint do_wifi_country FR || true
   raspi-config nonint do_i2c 0 || true
 fi
+# Filet de sécurité (date et heure en français, à l'heure de Paris) : on vérifie que c'est bien appliqué
+if ! locale -a 2>/dev/null | grep -qiE '^fr_FR\.utf-?8$'; then
+  sed -i -E 's/^#[[:space:]]*(fr_FR\.UTF-8 UTF-8)/\1/' /etc/locale.gen 2>/dev/null
+  grep -q '^fr_FR\.UTF-8 UTF-8' /etc/locale.gen 2>/dev/null || echo 'fr_FR.UTF-8 UTF-8' >> /etc/locale.gen
+  locale-gen >/dev/null 2>&1 || warn "Impossible de préparer la langue française (locale-gen)."
+fi
+if locale -a 2>/dev/null | grep -qiE '^fr_FR\.utf-?8$'; then
+  update-locale LANG=fr_FR.UTF-8 2>/dev/null || true
+fi
+if [ "$(readlink -f /etc/localtime)" != /usr/share/zoneinfo/Europe/Paris ]; then
+  timedatectl set-timezone Europe/Paris 2>/dev/null || ln -sf /usr/share/zoneinfo/Europe/Paris /etc/localtime
+fi
+timedatectl set-ntp true 2>/dev/null || true   # remise à l'heure par Internet (le Pi 3 n'a pas d'horloge à pile)
 
 # Police de la console : Terminus, lisible sur petit écran
 if [ -f /etc/default/console-setup ]; then

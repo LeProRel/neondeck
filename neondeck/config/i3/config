@@ -31,7 +31,8 @@ bindsym $mod+F1 exec --no-startup-id /opt/neondeck/bin/deck-aide
 
 # Applications
 bindsym $mod+Return exec urxvt
-bindsym $mod+d exec rofi -show drun -show-icons -theme /opt/neondeck/config/rofi-neon.rasi
+# Alt+d : applications rangées par rubriques (catalogue : /opt/neondeck/config/applications.list)
+bindsym $mod+d exec --no-startup-id /opt/neondeck/bin/deck-apps
 bindsym $mod+Shift+d exec rofi -show run -theme /opt/neondeck/config/rofi-neon.rasi
 bindsym $mod+m exec urxvt -e deck
 bindsym Print exec scrot "$HOME/captures/%Y-%m-%d_%H%M%S.png"
@@ -97,7 +98,7 @@ bar {
   position top
   font pango:DejaVu Sans Mono 11
   # Souris : clic gauche sur la barre = applications, clic droit = menu deck
-  bindsym button1 exec rofi -show drun -show-icons -theme /opt/neondeck/config/rofi-neon.rasi
+  bindsym button1 exec --no-startup-id /opt/neondeck/bin/deck-apps
   bindsym button3 exec urxvt -e deck
   colors {
     background $bg

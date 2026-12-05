@@ -126,6 +126,37 @@ apt_install_available() { # n'installe que les paquets qui existent (ignore les 
   apt_install "${ok_pkgs[@]}"
 }
 
+# ---------- menus whiptail (deck, deck-apps) ----------
+export NEWT_COLORS='
+root=white,black
+border=magenta,black
+window=white,black
+shadow=black,black
+title=brightcyan,black
+button=black,magenta
+actbutton=black,cyan
+compactbutton=white,black
+checkbox=cyan,black
+actcheckbox=black,cyan
+entry=white,black
+label=cyan,black
+listbox=white,black
+actlistbox=black,cyan
+sellistbox=black,magenta
+actsellistbox=black,cyan
+textbox=white,black
+acttextbox=black,cyan
+helpline=black,magenta
+roottext=brightmagenta,black
+emptyscale=black,black
+fullscale=magenta,black
+'
+
+wt_size() { # dimensions adaptées aux petits écrans -> WT_H, WT_W, WT_L
+  local r c; read -r r c < <(stty size 2>/dev/null || echo "24 80")
+  WT_H=$(( r > 22 ? 20 : r - 2 )); WT_W=$(( c > 66 ? 64 : c - 2 )); WT_L=$(( WT_H - 8 ))
+}
+
 # ---------- saison ----------
 # « noel » du 1er décembre au 1er janvier inclus, sinon « normal ».
 # Forçable dans /etc/neondeck.conf : THEME=auto (défaut), THEME=noel ou THEME=normal.
