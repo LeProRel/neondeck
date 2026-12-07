@@ -13,6 +13,8 @@ morceaux qui bougent sont effacés puis redessinés : c'est léger, même sans a
 - Fond fixe (wallpaper-noel.png) en mode éco (deck power eco), ou avec FOND_ANIME=non dans
   /etc/neondeck.conf (commande : deck fond fixe). Retour de l'animation dès que ce n'est plus le cas.
 - Arrêt tout seul à la fin de la saison de Noël (fond normal).
+- Ne ralentit pas le reste : priorité basse, et chaque image attend que l'écran ait fini de dessiner la
+  précédente. Si le Pi peine, l'animation passe d'elle-même à moins d'images par seconde.
 Journal : $XDG_RUNTIME_DIR/neondeck-fond-anime.log
 """
 import ctypes
@@ -36,7 +38,8 @@ FOND_ANIME = os.path.join(CONFIG, 'wallpaper-noel-anime.png')
 GEOMETRIE = os.path.join(CONFIG, 'wallpaper-noel-anime.json')
 CONF = '/etc/neondeck.conf'
 
-IPS = 15                      # images par seconde
+IPS = 15                      # images par seconde (au maximum)
+PART_MAX = 0.5                # au plus la moitié du temps passée à dessiner : sinon, moins d'images par seconde
 DUREE_PROGRAMME = 15.0        # secondes par programme de guirlande
 DENSITE_NEIGE = 8500          # un flocon pour tant de pixels d'écran (neige « moyenne »)
 ETOILE_FILANTE = (6.0, 20.0)  # secondes entre deux étoiles filantes (au hasard)
@@ -102,12 +105,26 @@ PROGRAMMES = [prog_chenillard, prog_scintillement, prog_couleurs, prog_alternanc
 class Ampoule:
     __slots__ = ('x', 'y', 'r', 'ci', 'rang', 't', 'phase', 'vitesse', 'dessins')
 
-    def __init__(self, x, y, r, ci, rang, n, hasard, dessins):
+    def __init__(self, x, y, r, ci, rang, n, hasard):
         self.x, self.y, self.r, self.ci, self.rang = x, y, r, ci, rang
         self.t = rang / max(1, n - 1)                 # 0 en haut de la guirlande, 1 en bas
         self.phase = hasard.uniform(0, 6.3)
         self.vitesse = hasard.uniform(1.5, 4.0)
-        self.dessins = dessins                        # niveau -> [(couche, rayon, couleur)]
+        self.dessins = {}                             # niveau -> (cercles, rectangle à effacer), voir preparer
+
+    def preparer(self, dessins):
+        """Une ampoule ne bouge pas : ses cercles sont calculés une fois pour toutes, pas à chaque image."""
+        for niveau, cercles in dessins.items():
+            arcs = []
+            for couche, fr, coul in cercles:
+                r = self.r * fr
+                d = max(1, int(round(2 * r)))
+                arcs.append((couche, coul, (int(round(self.x - r)), int(round(self.y - r)), d, d)))
+            boite = None
+            if cercles:
+                r = self.r * cercles[0][1] + 1
+                boite = (int(self.x - r), int(self.y - r), int(2 * r) + 2, int(2 * r) + 2)
+            self.dessins[niveau] = (arcs, boite)
 
 
 def dessins_ampoule(c):
@@ -151,10 +168,10 @@ class Scene:
             if c not in couleurs:
                 couleurs.append(c)
             self.ampoules.append(Ampoule(ox + x * s, oy + y * s, max(1.5, r * s), couleurs.index(c), rang, n,
-                                         self.rnd, None))
+                                         self.rnd))
         dessins = [dessins_ampoule(c) for c in couleurs]
         for b in self.ampoules:
-            b.dessins = dessins[b.ci]
+            b.preparer(dessins[b.ci])
 
         ex, ey = geo['etoile_sapin']
         self.etoile = (ox + ex * s, oy + ey * s)
@@ -204,15 +221,12 @@ class Scene:
         groupes = ({}, {}, {}, {})
         boites = self.precedent
         for b in self.ampoules:
-            dessins = b.dessins[niveau(b)]
-            if not dessins:
+            arcs, boite = b.dessins[niveau(b)]
+            if not arcs:
                 continue
-            for couche, fr, coul in dessins:
-                r = b.r * fr
-                d = max(1, int(round(2 * r)))
-                groupes[couche].setdefault(coul, []).append((int(round(b.x - r)), int(round(b.y - r)), d, d))
-            r = b.r * dessins[0][1] + 1
-            boites.append((int(b.x - r), int(b.y - r), int(2 * r) + 2, int(2 * r) + 2))
+            for couche, coul, arc in arcs:
+                groupes[couche].setdefault(coul, []).append(arc)
+            boites.append(boite)
         for g in groupes:
             for coul, arcs in g.items():
                 ops.append(('arcs', coul, arcs))
@@ -364,7 +378,7 @@ class EcranX:
             'XFillArcs': ([vp, ul, vp, ctypes.c_char_p, i], i),
             'XDrawSegments': ([vp, ul, vp, ctypes.c_char_p, i], i),
             'XClearArea': ([vp, ul, i, i, ui, ui, i], i),
-            'XFlush': ([vp], i),
+            'XFlush': ([vp], i), 'XSync': ([vp, i], i),
             'XGetGeometry': ([vp, ul, P(ul), P(i), P(i), P(ui), P(ui), P(ui), P(ui)], i),
             'XInternAtom': ([vp, ctypes.c_char_p, i], ul),
             'XGetWindowProperty': ([vp, ul, ul, ctypes.c_long, ctypes.c_long, i, ul, P(ul), P(i), P(ul), P(ul),
@@ -461,6 +475,13 @@ class EcranX:
                 X.XFillRectangles(dpy, root, gc, buf, n)
         X.XFlush(dpy)
 
+    def attendre(self):
+        """Attend que le serveur X ait tout dessiné. Sans cela, sur un Pi trop lent, les images
+        s'empilent et tout le bureau prend du retard. Deux fois : le serveur ne recopie l'image
+        vers l'écran qu'après avoir répondu à la première demande."""
+        self.X.XSync(self.dpy, 0)
+        self.X.XSync(self.dpy, 0)
+
     def couvert(self, W, H):
         """Vrai si une fenêtre visible couvre au moins un quart de l'écran (le fond est alors caché)."""
         X = self.X
@@ -534,6 +555,10 @@ def main():
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, lambda *_: arret.append(1))
 
+    try:
+        os.nice(10)                                     # les autres programmes passent avant l'animation
+    except OSError:
+        pass
     ecran = EcranX()
     W, H = ecran.taille()
     scene = Scene(geo, W, H)
@@ -542,6 +567,7 @@ def main():
     debut = dernier = time.monotonic()
     prochain_reglage = prochaine_verif = 0.0
     periode = 1.0 / IPS
+    cout, nb_images = 0.0, 0                            # durée moyenne d'une image (calcul + dessin), en secondes
     try:
         while not arret:
             now = time.monotonic()
@@ -579,10 +605,18 @@ def main():
                         ecran.executer(*scene.pose())
                     couvert = c
                 if not couvert:
+                    avant = time.monotonic()
                     effacer, ops = scene.image(now - debut, min(0.2, now - dernier))
                     ecran.executer(effacer, ops)
+                    ecran.attendre()
+                    duree = time.monotonic() - avant
+                    cout = cout * 0.9 + duree * 0.1 if nb_images else duree
+                    nb_images += 1
+                    if nb_images == 150:
+                        ips = 1 / max(periode, cout / PART_MAX)
+                        journal(f'mesure : {cout * 1000:.0f} ms par image, {ips:.0f} images par seconde')
             dernier = now
-            attente = periode if mode == 'anime' and not couvert else 0.5
+            attente = min(1.0, max(periode, cout / PART_MAX)) if mode == 'anime' and not couvert else 0.5
             time.sleep(max(0.005, attente - (time.monotonic() - now)))
     except Exception:
         journal('erreur :\n' + traceback.format_exc())

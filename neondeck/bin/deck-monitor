@@ -8,7 +8,16 @@ mkdir -p "$ND_RUN"; chmod 755 "$ND_RUN"
 alerts=()
 
 # --- Batterie ---
-bat="$("$ND_DIR/bin/deck-battery" 2>/dev/null)"
+# Tant qu'aucune jauge n'a été vue depuis le démarrage, inutile de lancer Python chaque minute :
+# 5 essais de suite, puis un essai toutes les 10 minutes. Dès qu'une jauge a répondu : chaque minute.
+bat=""; essais=0
+[ -e "$ND_RUN/jauge-vue" ] || read -r essais 2>/dev/null < "$ND_RUN/jauge-essais"
+[[ "$essais" =~ ^[0-9]+$ ]] || essais=0
+if (( essais < 5 || essais % 10 == 0 )); then
+  bat="$("$ND_DIR/bin/deck-battery" 2>/dev/null)"
+  [ -n "$bat" ] && touch "$ND_RUN/jauge-vue"
+fi
+echo $(( essais + 1 )) > "$ND_RUN/jauge-essais"
 printf '%s' "$bat" > "$ND_RUN/battery.tmp" && mv "$ND_RUN/battery.tmp" "$ND_RUN/battery"
 pct="${bat%%%*}"
 limit="$(conf_get BAT_SHUTDOWN 5)"

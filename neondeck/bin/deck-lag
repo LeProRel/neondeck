@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""deck-lag - le Pi rame ? Mesure pendant 10 secondes et dit ce qui le ralentit (commande : deck lag).
+
+Ne change rien : il lit seulement les compteurs de Linux (/proc et /sys).
+"""
+import os
+import subprocess
+import time
+
+RACINE = os.environ.get('ND_RACINE', '')     # pour les tests sur PC : un faux /proc et un faux /sys
+DUREE = float(os.environ.get('ND_DUREE', '10'))
+PAQUETS_MAX = 500                            # paquets reçus par seconde, programmes fermés
+
+
+def lire(chemin):
+    try:
+        with open(RACINE + chemin, encoding='utf-8', errors='replace') as f:
+            return f.read()
+    except OSError:
+        return ''
+
+
+def processeur():
+    """Temps passé depuis le démarrage : (total, inactif, attente de la carte SD, interruptions)."""
+    v = [int(x) for x in lire('/proc/stat').split('\n')[0].split()[1:9]]
+    return sum(v), v[3], v[4], v[5] + v[6]
+
+
+def programmes():
+    """{numéro: (nom, temps de processeur utilisé)}"""
+    res = {}
+    for pid in os.listdir(RACINE + '/proc'):
+        if not pid.isdigit():
+            continue
+        s = lire(f'/proc/{pid}/stat')
+        if ')' not in s:
+            continue                         # le programme vient de se terminer
+        champs = s[s.rindex(')') + 2:].split()
+        nom = s[s.index('(') + 1:s.rindex(')')]
+        args = lire(f'/proc/{pid}/cmdline').split('\0')
+        if nom.startswith('python') and len(args) > 1 and args[1]:
+            nom = os.path.basename(args[1])  # le nom du script est plus parlant que « python3 »
+        res[int(pid)] = (nom, int(champs[11]) + int(champs[12]))
+    return res
+
+
+def reseau():
+    """{carte réseau: paquets reçus}"""
+    res = {}
+    for ligne in lire('/proc/net/dev').split('\n')[2:]:
+        carte, deux_points, val = ligne.partition(':')
+        if deux_points and carte.strip() != 'lo':
+            res[carte.strip()] = int(val.split()[1])
+    return res
+
+
+def compteur(chemin, *cles):
+    v = {}
+    for ligne in lire(chemin).split('\n'):
+        m = ligne.replace(':', ' ').split()
+        if len(m) > 1 and m[0] in cles:
+            v[m[0]] = int(m[1])
+    return [v.get(c, 0) for c in cles]
+
+
+def alimentation():
+    try:
+        r = subprocess.run(['vcgencmd', 'get_throttled'], capture_output=True, text=True, timeout=5).stdout
+        return int(r.strip().split('=')[1], 16)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def duree_commande():
+    """Temps de démarrage de « deck », sans l'affichage du menu : (premier lancement, meilleur des suivants)."""
+    t = []
+    for _ in range(4):
+        d = time.monotonic()
+        try:
+            subprocess.run(['/opt/neondeck/bin/deck', 'version'], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        t.append(time.monotonic() - d)
+    return t[0], min(t[1:])
+
+
+def main():
+    deck = duree_commande()
+    print(f'Mesure pendant {DUREE:.0f} secondes, ne touche à rien…', flush=True)
+    c1, p1, r1, e1 = processeur(), programmes(), reseau(), compteur('/proc/vmstat', 'pswpin', 'pswpout')
+    debut = time.monotonic()
+    time.sleep(DUREE)
+    secondes = time.monotonic() - debut
+    c2, p2, r2, e2 = processeur(), programmes(), reseau(), compteur('/proc/vmstat', 'pswpin', 'pswpout')
+
+    total = max(1, c2[0] - c1[0])
+    inactif, attente, interruptions = (100 * (b - a) / total for a, b in zip(c1[1:], c2[1:]))
+    occupe = max(0.0, 100 - inactif - attente)
+    coeurs = max(1, sum(1 for x in lire('/proc/stat').split('\n') if x.startswith('cpu') and x[3:4].isdigit()))
+    memoire, dispo, swap, swap_libre = compteur('/proc/meminfo', 'MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree')
+    echanges = (e2[0] - e1[0] + e2[1] - e1[1]) / secondes
+    gouverneur = lire('/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor').strip()
+    mhz = int(lire('/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq').strip() or 0) // 1000
+    temp = int(lire('/sys/class/thermal/thermal_zone0/temp').strip() or 0) / 1000
+    alim = alimentation()
+
+    # 100 % = un cœur entier (comme dans top). On ne se compte pas soi-même.
+    gros = []
+    for pid, (nom, t) in p2.items():
+        if pid != os.getpid() and pid in p1:
+            part = 100 * coeurs * (t - p1[pid][1]) / total
+            if part >= 1:
+                gros.append((part, nom))
+    gros.sort(reverse=True)
+
+    print()
+    if deck:
+        print(f'Démarrage de deck : {deck[0]:.2f} s la 1re fois, {deck[1]:.2f} s ensuite')
+    print(f'Processeur        : {occupe:.0f} % occupé, {mhz} MHz ({gouverneur or "?"}), {temp:.0f} °C')
+    print(f'Attente carte SD  : {attente:.0f} %')
+    print(f'Mémoire           : {dispo // 1024} Mo libres sur {memoire // 1024}, swap {(swap - swap_libre) // 1024} Mo')
+    print('Alimentation      : ' + ('inconnue' if alim is None else f'code {alim:#x}' if alim else 'OK'))
+    for carte in r2:
+        print(f'Réseau {carte:<11}: {(r2[carte] - r1.get(carte, r2[carte])) / secondes:.0f} paquets reçus par seconde')
+    print('Programmes actifs : ' + (', '.join(f'{n} {p:.0f} %' for p, n in gros[:6]) or 'aucun'))
+    for ligne in lire(f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/neondeck-fond-anime.log").split('\n'):
+        if 'mesure :' in ligne:
+            print('Fond animé        : ' + ligne.split('mesure :')[1].strip())
+
+    soucis = []
+    if alim and alim & 0x1:
+        soucis.append("SOUS-TENSION en ce moment : le Pi se ralentit exprès. Change de chargeur (5 V, 2,5 A) ou de câble.")
+    elif alim and alim & 0x10000:
+        soucis.append('SOUS-TENSION depuis le démarrage : chargeur ou câble trop faible (il faut 5 V, 2,5 A).')
+    if alim and alim & 0x8 or temp >= 80:
+        soucis.append('TROP CHAUD : le Pi se ralentit exprès pour refroidir.')
+    if gouverneur == 'powersave':
+        soucis.append("MODE ÉCO : le processeur reste lent exprès. Pour l'enlever : deck power normal")
+    if memoire and dispo < memoire * 0.12 or echanges > 200:
+        soucis.append('MÉMOIRE presque pleine : ferme des programmes, ou redémarre.')
+    if attente >= 15:
+        soucis.append('CARTE SD : le Pi passe du temps à attendre la carte (lente, fatiguée ou très sollicitée).')
+    for carte in r2:
+        if (r2[carte] - r1.get(carte, r2[carte])) / secondes > PAQUETS_MAX:
+            soucis.append(f'RÉSEAU ({carte}) : beaucoup de paquets reçus. Si rien ne télécharge, pense à la boucle réseau.')
+    if interruptions >= 8:
+        soucis.append('INTERRUPTIONS : le matériel (souvent le réseau) occupe le processeur.')
+    for part, nom in gros[:3]:
+        if part >= 25:
+            soucis.append(f'PROGRAMME : {nom} utilise {part:.0f} % d\'un cœur.')
+
+    print()
+    if soucis:
+        print('Ce qui peut ralentir le Pi :')
+        for s in soucis:
+            print('  [!] ' + s)
+    else:
+        print('[+] Rien d\'anormal pendant la mesure.')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        print()

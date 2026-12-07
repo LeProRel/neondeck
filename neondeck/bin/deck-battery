@@ -26,12 +26,24 @@ def volt_to_pct(v_cell):
     return 100
 
 
+def appareil_externe(d):
+    """Vrai pour la pile d'une manette, d'une souris ou d'un clavier sans fil : ce n'est pas celle du
+    cyberdeck, et une manette vide ne doit pas l'éteindre."""
+    try:
+        with open(d + '/scope') as f:
+            return f.read().strip() == 'Device'
+    except OSError:
+        return False
+
+
 def from_sysfs():
     for d in glob.glob('/sys/class/power_supply/*'):
         try:
             with open(d + '/type') as f:
                 if f.read().strip() != 'Battery':
                     continue
+            if appareil_externe(d):
+                continue
             with open(d + '/capacity') as f:
                 cap = int(f.read().strip())
         except (OSError, ValueError):

@@ -80,6 +80,7 @@ sudo bash /boot/firmware/neondeck/install.sh
 | `deck screen ...` | réglages de l'écran (voir plus bas) |
 | `deck fond anime` / `fixe` | fond d'écran de Noël animé ou fixe |
 | `deck status` | infos détaillées (température, alimentation, batterie…) |
+| `deck lag` | le Pi rame ? Mesure pendant 10 secondes et dit ce qui le ralentit |
 | `deck update` | met à jour le système (la place est vérifiée avant) |
 | `deck note` | ouvre une note du jour dans `~/notes` |
 | `deck autologin on` | démarre sans demander le mot de passe |
@@ -125,7 +126,8 @@ Le terminal et le bureau passent en couleurs de Noël tout seuls. Sur le bureau,
 la neige tombe, les guirlandes des sapins s'allument (le programme de lumières change toutes les 15 secondes),
 l'étoile du grand sapin scintille, et une étoile filante passe de temps en temps.
 
-- L'animation se met en pause quand une fenêtre couvre le fond : elle ne ralentit pas tes applis.
+- L'animation se met en pause quand une fenêtre couvre le fond. Si le Pi peine, elle passe d'elle-même à moins
+  d'images par seconde.
 - En mode éco (`deck power eco`), le fond redevient fixe pour économiser la batterie.
 - `deck fond fixe` coupe l'animation, et `deck fond anime` la remet.
 - Pour forcer le thème : `THEME=noel` ou `THEME=normal` dans `/etc/neondeck.conf` (par défaut : `THEME=auto`).
@@ -254,6 +256,7 @@ Puis redémarre : `sudo reboot`. Les fichiers d'origine sont sauvegardés sous `
 
 | Problème | Solution |
 |---|---|
+| Le Pi rame | Ferme tes programmes, puis tape `deck lag` : il mesure l'alimentation, le processeur, la mémoire, la carte SD et le réseau, et affiche ce qui ralentit le Pi. |
 | L'installation ne s'est pas lancée | `sudo bash /boot/firmware/neondeck/install.sh` |
 | Suivre l'installation | `deck log` (ou `tail -f /var/log/neondeck-install.log`) |
 | Pas de Wi-Fi | `deck wifi` |
@@ -290,6 +293,7 @@ neondeck/               ce qui va sur la carte puis dans /opt/neondeck
   bin/deck-monitor      surveillance chaque minute (SD, batterie, alimentation)
   bin/deck-battery      lecture de la jauge de batterie
   bin/deck-status       barre d'état du terminal
+  bin/deck-lag          mesure de ce qui ralentit le Pi (deck lag)
   bin/deck-banner       écran d'accueil
   bin/deck-fond         pose le fond d'écran selon la saison
   bin/deck-fond-anime   le fond de Noël animé (Python, sans dépendance)

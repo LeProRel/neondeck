@@ -28,6 +28,7 @@ ${C_MAG}${C_B}deck${C_0} - centre de contrôle NeonDeck OS $(version)
   ${C_CYA}deck screen${C_0}                  réglages de l'écran (voir « deck screen aide »)
   ${C_CYA}deck fond anime|fixe${C_0}         fond d'écran de Noël animé (neige, guirlandes) ou fixe
   ${C_CYA}deck status${C_0}                  infos système détaillées
+  ${C_CYA}deck lag${C_0}                     le Pi rame ? mesure 10 s et dit ce qui le ralentit
   ${C_CYA}deck update${C_0}                  cherche et installe les mises à jour (NeonDeck + système)
   ${C_CYA}deck update --check${C_0}          regarde seulement s'il y a une nouvelle version de NeonDeck
   ${C_CYA}deck note [nom]${C_0}              ouvre une note dans ~/notes
@@ -283,6 +284,14 @@ power_apply() {
     *)    gov=ondemand; [[ " $avail " == *" ondemand "* ]] || gov=schedutil ;;
   esac
   for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo "$gov" > "$f" 2>/dev/null; done
+  if [ "$gov" = ondemand ]; then
+    # Accélérer dès 50 % d'activité et rester rapide quelques secondes (réglages de Raspberry Pi OS).
+    # Linux peut les oublier après un passage en mode éco ou perf : les petites commandes deviennent lentes.
+    for f in /sys/devices/system/cpu/cpufreq/ondemand /sys/devices/system/cpu/cpufreq/policy*/ondemand; do
+      [ -d "$f" ] || continue
+      { echo 50 > "$f/up_threshold"; echo 100000 > "$f/sampling_rate"; echo 50 > "$f/sampling_down_factor"; } 2>/dev/null
+    done
+  fi
   if [ "$mode" = eco ]; then
     rfkill block bluetooth 2>/dev/null
     iw dev wlan0 set power_save on 2>/dev/null
@@ -697,6 +706,7 @@ case "$cmd" in
   menu)                 menu ;;
   aide|help|-h|--help)  usage ;;
   status|infos|info)    status ;;
+  lag|lenteur)          exec "$ND_DIR/bin/deck-lag" ;;
   gui|bureau)           gui ;;
   applis|apps|applications) exec "$ND_DIR/bin/deck-apps" --terminal ;;
   module|modules|mod)   module_cmd "$@" ;;

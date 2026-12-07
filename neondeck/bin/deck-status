@@ -1,33 +1,40 @@
 #!/bin/bash
 # deck-status - barre d'état de tmux (appelée toutes les 10 s, doit rester très légère)
-R=/run/neondeck
-out=""
+# Tout est lu directement par bash : seuls df et hostname sont de vrais programmes lancés.
+R="${ND_RUN:-/run/neondeck}"
+out="" alert="" maj="" bat="" t=0 total=0 libre=0 sd=0
+{
+  read -r alert < "$R/alert"
+  read -r maj < /var/lib/neondeck/update-available
+  read -r bat < "$R/battery"
+  read -r t < /sys/class/thermal/thermal_zone0/temp
+  while read -r cle val _; do
+    case "$cle" in MemTotal:) total=$val ;; MemAvailable:) libre=$val; break ;; esac
+  done < /proc/meminfo
+  { read -r _; read -r _ _ _ _ sd _; } < <(df -P /)
+} 2>/dev/null
 
-alert="$(cat "$R/alert" 2>/dev/null)"
 [ -n "$alert" ] && out+="#[bg=red,fg=black,bold] ${alert} #[default] "
+[ -n "$maj" ] && out+="#[fg=yellow,bold]MAJ ${maj} #[default]"
 
-[ -s /var/lib/neondeck/update-available ] && out+="#[fg=yellow,bold]MAJ $(cat /var/lib/neondeck/update-available) #[default]"
-
-bat="$(cat "$R/battery" 2>/dev/null)"
 if [ -n "$bat" ]; then
   n="${bat%%%*}"
   col=green; [ "${n:-100}" -lt 30 ] 2>/dev/null && col=yellow; [ "${n:-100}" -lt 15 ] 2>/dev/null && col=red
   out+="#[fg=$col]BAT ${bat} "
 fi
 
-t="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"; t=$(( ${t:-0} / 1000 ))
+t=$(( ${t:-0} / 1000 ))
 col=cyan; [ "$t" -ge 70 ] && col=yellow; [ "$t" -ge 80 ] && col=red
 out+="#[fg=$col]CPU ${t}° "
 
-mem="$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{printf "%d", (t-a)*100/t}' /proc/meminfo)"
+mem=0; (( total > 0 )) && mem=$(( (total - libre) * 100 / total ))
 col=magenta; [ "$mem" -ge 85 ] && col=red
 out+="#[fg=$col]RAM ${mem}% "
 
-sd="$(df -P / | awk 'NR==2{gsub("%","",$5); print $5}')"
+sd="${sd%\%}"; sd="${sd:-0}"
 col=cyan; [ "$sd" -ge 85 ] && col=yellow; [ "$sd" -ge 95 ] && col=red
 out+="#[fg=$col]SD ${sd}% "
 
-ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+ip="$(hostname -I 2>/dev/null)"; ip="${ip%% *}"
 out+="#[fg=blue]${ip:-hors-ligne} "
-out+="#[fg=white,bold]$(date +%H:%M)"
-printf '%s' "$out"
+printf '%s#[fg=white,bold]%(%H:%M)T' "$out" -1

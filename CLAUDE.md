@@ -3,7 +3,7 @@
 Cyberdeck à base de **Raspberry Pi 3 Model B**. Tout est rédigé en français. L'utilisateur est débutant en Linux :
 expliquer étape par étape, **poser des questions avant de concevoir**, et dire clairement ce qui n'a pas été testé sur le vrai matériel.
 
-## Logiciel : NeonDeck OS (dossier `neondeck/`, version dans `neondeck/VERSION`, actuellement 1.7)
+## Logiciel : NeonDeck OS (dossier `neondeck/`, version dans `neondeck/VERSION`, actuellement 1.8)
 - Couche installée par-dessus Raspberry Pi OS Lite 64 bits (Trixie). Première installation : Raspberry Pi Imager,
   puis `PREPARER-CARTE.bat`, qui copie `neondeck/` sur la partition de démarrage et ajoute un `runcmd` cloud-init.
 - **Mises à jour** : publier sur la branche `main`, augmenter `neondeck/VERSION`, puis l'utilisateur tape `deck update`
@@ -23,6 +23,11 @@ expliquer étape par étape, **poser des questions avant de concevoir**, et dire
     - Aperçu sur PC : `outils/apercu-fond-anime.py` (GIF, Pillow). La classe `Scene` ne dépend pas de X.
     - Journal : `$XDG_RUNTIME_DIR/neondeck-fond-anime.log`.
     - Choix de l'utilisateur : guirlandes sur tous les sapins, programmes qui changent, neige moyenne, fixe en mode éco.
+    - **Confirmé sur le Pi par l'utilisateur le 7 décembre 2026 : tout fonctionne.**
+    - 1.8 : priorité basse (`nice`), attente de la fin du dessin (`XSync`), au plus la moitié du temps à dessiner
+      (`PART_MAX`), cercles des ampoules calculés une seule fois. La mesure est notée dans le journal.
+  - `deck-lag` (`deck lag`, 1.8) : mesure 10 s (processeur, carte SD, mémoire, alimentation, paquets réseau,
+    programmes actifs) et dit ce qui ralentit le Pi. `ND_RACINE` / `ND_DUREE` : faux /proc et /sys pour les tests ;
   - `deck-apps` : menu des applis rangées par rubriques (catalogue `config/applications.list`, seules les applis
     installées s'affichent). Rofi sur le bureau (Alt+d, clic gauche sur la barre), whiptail dans le terminal
     (`deck applis`, entrée « Applications » du menu). `deck-apps --liste` montre ce que le menu contient.
@@ -49,8 +54,11 @@ clavier Rii Mini i8 AZERTY, ventilateur 30 mm. Budget d'environ 128 € hors por
   Jamais imprimé à ce jour.
 
 ## En attente
-- Vérifier le fond animé (1.7) sur le Pi : il n'a été testé que sur PC, la partie X (ctypes) jamais sur le matériel.
-  Points à vérifier : fluidité et charge du processeur (`btop`), pause quand une fenêtre est ouverte, journal sans erreur.
+- Lenteur signalée le 7 décembre 2026 : même programmes fermés, la commande `deck` met du temps à s'ouvrir.
+  Cause pas encore connue : demander le résultat de `deck lag`. Corrigé en 1.8 sans preuve que ce soit la cause :
+  fond animé sans limite, Python lancé chaque minute sans jauge de batterie, `deck-status` trop lourd, réglages
+  du gouverneur `ondemand`. Autres pistes : sous-tension, mode éco, trop de paquets sur le réseau local,
+  affichage de la console en 1080p. La 1.8 n'est testée que sur PC.
 - Mesures réelles du PiSugar (`hauteur_pi`, `fenetre_batterie`) pour ajuster le boîtier.
 - Installer `pisugar-server` dans NeonDeck à la réception du PiSugar.
 - Configurer l'écran avec `deck screen` à sa réception.
